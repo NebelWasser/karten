@@ -24,8 +24,14 @@ button:disabled{opacity:.45;cursor:default}
 .card.back{background:repeating-linear-gradient(45deg,#000,#000 8px,#333 8px,#333 16px);font-size:14px}
 #hand .card:not(:disabled):hover{transform:translateY(-8px)}
 #hand .card:disabled{filter:brightness(.55);opacity:1}
-#ring{position:relative;height:400px;max-width:600px;margin:auto}
-#ring::before{content:'';position:absolute;inset:32px 11%;border-radius:50%;background:#1b6b45;border:6px solid #6b4423}
+#ring{position:relative;height:470px;max-width:660px;margin:auto}
+#ring::before{content:'';position:absolute;inset:14px 4%;border-radius:50%;background:var(--felt,#1b6b45);border:10px solid var(--rim,#6b4423);transition:background .4s,border-color .4s}
+#ring[data-c=r]{--felt:#8f1f2c;--rim:#ff4d5e}#ring[data-c=y]{--felt:#8a6400;--rim:#ffc21a}
+#ring[data-c=g]{--felt:#1b6b35;--rim:#3fd46c}#ring[data-c=b]{--felt:#173f85;--rim:#4d8dff}
+#colorName{position:absolute;left:50%;top:calc(50% + 66px);transform:translateX(-50%);font-weight:900;font-size:18px;text-shadow:0 2px 4px #000;white-space:nowrap}
+details{margin:14px 0}summary{cursor:pointer;font-weight:700}
+.kickrow{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px}
+.kickrow button{background:#d62839;color:#fff;padding:7px 14px}
 .table{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;gap:16px}
 #players .p{position:absolute;transform:translate(-50%,-50%);width:86px;padding:6px 4px;font-size:14px;white-space:nowrap;overflow:hidden}
 #players .p div{overflow:hidden;text-overflow:ellipsis}
@@ -75,6 +81,7 @@ dialog::backdrop{background:#000a}
       <button class="card back" id="draw">ZIEHEN</button>
       <div class="card" id="top"></div>
     </div>
+    <div id="colorName"></div>
   </div>
   <p class="msg" id="turnText"></p>
   <div class="row">
@@ -85,6 +92,10 @@ dialog::backdrop{background:#000a}
   </div>
   <div class="row" id="hand" style="margin-top:22px"></div>
 </section>
+<details id="manage" class="box" hidden>
+  <summary>⚙️ Spieler verwalten</summary>
+  <div id="kickList"></div>
+</details>
 <p class="msg" id="status"></p>
 </main>
 
@@ -115,6 +126,7 @@ let peer, hostConn, view, isHost = false, roomCode = '';
 // Nur der Host hat den vollständigen Spielstand
 const S = {players: [], started: false, deck: [], pile: [], color: null, turn: 0, dir: 1, drawn: null, stack: 0, lockUntil: 0, winner: null, log: ''};
 const conns = {};
+const banned = new Set();
 
 const status = t => $('status').textContent = t;
 const myName = () => {
@@ -159,6 +171,7 @@ function onClientData(c, m) {
   if (!m || typeof m !== 'object') return;
   if (m.type === 'hello') {
     const id = String(m.id);
+    if (banned.has(id)) return c.send({type: 'reject', why: 'Du wurdest vom Host entfernt.'});
     let p = S.players.find(p => p.id === id);
     if (!p) {
       if (S.started || S.players.length >= 8) return c.send({type: 'reject', why: S.started ? 'Die Runde läuft schon.' : 'Der Raum ist voll.'});
@@ -286,6 +299,26 @@ function act(id, m) {
   broadcast();
 }
 
+function kick(id) {
+  const k = S.players.findIndex(p => p.id === id);
+  if (!isHost || id === myId || k < 0) return;
+  const p = S.players[k], c = conns[id];
+  banned.add(id); clearTimeout(p.timer);
+  delete conns[id];
+  if (c?.open) { c.send({type: 'reject', why: 'Du wurdest vom Host entfernt.'}); setTimeout(() => c.close(), 500); }
+  S.deck.unshift(...p.hand);
+  const wasTurn = k === S.turn;
+  S.players.splice(k, 1);
+  if (S.started) {
+    const n = S.players.length;
+    if (k < S.turn) S.turn--;
+    else if (wasTurn) { S.turn = S.dir === 1 ? k % n : (k - 1 + n) % n; S.drawn = null; S.stack = 0; }
+    if (n < 2) { stopTimers(); S.started = false; S.winner = null; }
+  }
+  S.log = p.name + ' wurde entfernt.';
+  broadcast();
+}
+
 function viewFor(p) {
   return {
     type: 'state', started: S.started, color: S.color, top: S.pile.at(-1) || null,
@@ -318,7 +351,12 @@ $('joinBtn').onclick = () => {
     hostConn.on('open', () => hostConn.send({type: 'hello', id: myId, name}));
     hostConn.on('data', m => {
       clearTimeout(timer);
-      if (m.type === 'reject') return fail(m.why);
+      if (m.type === 'reject') {
+        hostConn.off('close');
+        view = prev = null;
+        $('start').hidden = false; $('lobby').hidden = $('game').hidden = true;
+        return fail(m.why);
+      }
       status(''); view = m; render();
     });
     hostConn.on('close', () => { status('Verbindung zum Host verloren. Seite neu laden und wieder beitreten.'); lock(false); });
@@ -422,6 +460,14 @@ function render() {
   prev = v;
   const handBefore = new Map([...$('hand').children].map(c => [+c.dataset.id, box(c)]));
   $('start').hidden = true;
+  const others = v.players.filter(p => p.id !== myId);
+  $('manage').hidden = !isHost || !others.length;
+  $('kickList').replaceChildren(...others.map(p => {
+    const row = el('div', 'kickrow'), b = el('button', '', 'Kicken');
+    b.onclick = () => { if (confirm(p.name + ' wirklich kicken?')) kick(p.id); };
+    row.append(el('span', '', p.name), b);
+    return row;
+  }));
   $('lobby').hidden = v.started;
   $('game').hidden = !v.started;
   if (!v.started) {
@@ -447,9 +493,11 @@ function render() {
   }));
   $('info').textContent = v.log;
   $('top').className = 'card ' + v.top.c;
+  $('ring').dataset.c = v.color;
+  $('colorName').textContent = 'Farbe: ' + COLORS[v.color];
   paint($('top'), v.top);
   $('turnText').textContent = v.winner ? '🏆 ' + v.winner + ' hat gewonnen!'
-    : (mine ? 'Du bist dran!' : cur.name + ' ist dran.') + ' Farbe: ' + COLORS[v.color];
+    : (mine ? 'Du bist dran!' : cur.name + ' ist dran.');
   $('draw').disabled = !mine || v.drawn !== null;
   $('draw').textContent = v.stack ? '+' + v.stack + ' ZIEHEN' : 'ZIEHEN';
   if (v !== old) {
