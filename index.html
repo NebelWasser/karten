@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Letzte Karte – Kartenspiel mit Freunden</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#14213d;color:#fff;min-height:100vh;padding:16px}
+main{max-width:720px;margin:auto}
+h1{text-align:center;margin:12px 0 20px}
+.box{background:#1f2f52;border-radius:14px;padding:20px;margin-bottom:14px}
+input{width:100%;padding:12px;border-radius:8px;border:0;font-size:17px;margin-bottom:10px}
+button{padding:11px 18px;border:0;border-radius:8px;background:#fca311;color:#14213d;font-weight:700;font-size:16px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center}
+.code{font-size:40px;letter-spacing:8px;text-align:center;font-weight:800;margin:8px}
+.p{background:#1f2f52;border-radius:10px;padding:8px 12px;text-align:center;border:3px solid transparent}
+.p.turn{border-color:#fca311}
+.p small{display:block;opacity:.75}
+.card{width:70px;height:104px;border-radius:12px;border:4px solid #fff;font-size:26px;font-weight:800;color:#fff;display:flex;align-items:center;justify-content:center;flex:none;padding:0;text-shadow:0 2px 3px #0008}
+.card.r{background:#d62839}.card.y{background:#d99a00}.card.g{background:#2a9d4b}.card.b{background:#2563c9}
+.card.w{background:conic-gradient(#d62839 25%,#2563c9 0 50%,#2a9d4b 0 75%,#d99a00 0)}
+.card.back{background:repeating-linear-gradient(45deg,#000,#000 8px,#333 8px,#333 16px);font-size:14px}
+#hand .card:not(:disabled):hover{transform:translateY(-8px)}
+#hand .card:disabled{filter:brightness(.55);opacity:1}
+#ring{position:relative;height:400px;max-width:600px;margin:auto}
+#ring::before{content:'';position:absolute;inset:32px 11%;border-radius:50%;background:#1b6b45;border:6px solid #6b4423}
+.table{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;gap:16px}
+#players .p{position:absolute;transform:translate(-50%,-50%);width:86px;padding:6px 4px;font-size:14px;white-space:nowrap;overflow:hidden}
+#players .p div{overflow:hidden;text-overflow:ellipsis}
+.msg{text-align:center;margin:10px;min-height:24px}
+.swatch{width:64px;height:64px}
+dialog{margin:auto;border:0;border-radius:14px;padding:20px;background:#1f2f52;color:#fff;text-align:center}
+dialog::backdrop{background:#000a}
+[hidden]{display:none!important}
+.fly{position:fixed;margin:0;z-index:20;pointer-events:none}
+#players .p.turn{animation:pulse 1.2s infinite}
+@keyframes pulse{50%{box-shadow:0 0 18px 5px #fca311aa}}
+#hand .card{transition:transform .15s}
+.banner{position:fixed;left:50%;top:40%;z-index:30;font-size:34px;font-weight:900;white-space:nowrap;color:#fca311;text-shadow:0 3px 8px #000;pointer-events:none}
+.confetti{position:fixed;top:-12px;width:9px;height:14px;z-index:25;pointer-events:none}
+@media (prefers-reduced-motion:reduce){#players .p.turn{animation:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>🃏 Letzte Karte</h1>
+
+<section id="start" class="box">
+  <input id="name" maxlength="14" placeholder="Dein Name">
+  <div class="row"><button id="create">Neuen Raum erstellen</button></div>
+  <p class="msg">oder einem Raum beitreten</p>
+  <input id="join" maxlength="5" placeholder="Raum-Code" autocapitalize="characters">
+  <div class="row"><button id="joinBtn">Beitreten</button></div>
+</section>
+
+<section id="lobby" class="box" hidden>
+  <p class="msg">Raum-Code</p>
+  <div class="code" id="code"></div>
+  <div class="row"><button id="copy">Einladungslink kopieren</button></div>
+  <p class="msg">Spieler (2–8):</p>
+  <div class="row" id="list"></div>
+  <p class="msg" id="wait"></p>
+  <div class="row"><button id="go">Spiel starten</button></div>
+</section>
+
+<section id="game" hidden>
+  <p class="msg" id="info"></p>
+  <div id="ring">
+    <div id="players"></div>
+    <div class="table">
+      <button class="card back" id="draw">ZIEHEN</button>
+      <div class="card" id="top"></div>
+    </div>
+  </div>
+  <p class="msg" id="turnText"></p>
+  <div class="row">
+    <button id="pass">Weiter</button>
+    <button id="call">Letzte Karte!</button>
+    <button id="catch">Erwischt!</button>
+    <button id="skip">Offline-Spieler überspringen</button>
+    <button id="again">Neue Runde</button>
+  </div>
+  <div class="row" id="hand" style="margin-top:22px"></div>
+</section>
+<p class="msg" id="status"></p>
+</main>
+
+<dialog id="pick">
+  <p style="margin-bottom:12px">Welche Farbe?</p>
+  <div class="row">
+    <button class="card swatch r" data-c="r" aria-label="Rot">Rot</button>
+    <button class="card swatch y" data-c="y" aria-label="Gelb">Gelb</button>
+    <button class="card swatch g" data-c="g" aria-label="Grün">Grün</button>
+    <button class="card swatch b" data-c="b" aria-label="Blau">Blau</button>
+  </div>
+</dialog>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const PREFIX = 'letztekarte-v1-';
+const COLORS = {r:'Rot', y:'Gelb', g:'Grün', b:'Blau'};
+const LABEL = {skip:'⊘', rev:'⇄', d2:'+2', wild:'★', d4:'+4'};
+
+let myId;
+try { myId = sessionStorage.getItem('lk-id'); } catch {}
+if (!myId) { myId = Math.random().toString(36).slice(2, 10); try { sessionStorage.setItem('lk-id', myId); } catch {} }
+try { $('name').value = localStorage.getItem('lk-name') || ''; } catch {}
+$('join').value = location.hash.slice(1).toUpperCase();
+
+let peer, hostConn, view, isHost = false, roomCode = '';
+// Nur der Host hat den vollständigen Spielstand
+const S = {players: [], started: false, deck: [], pile: [], color: null, turn: 0, dir: 1, drawn: null, winner: null, log: ''};
+const conns = {};
+
+const status = t => $('status').textContent = t;
+const myName = () => {
+  const n = $('name').value.trim().slice(0, 14);
+  if (!n) { status('Bitte gib zuerst deinen Namen ein.'); return null; }
+  try { localStorage.setItem('lk-name', n); } catch {}
+  return n;
+};
+function makePeer(id) {
+  if (typeof Peer === 'undefined') { status('Verbindungsbibliothek nicht geladen. Internet/Adblocker prüfen und neu laden.'); return null; }
+  return new Peer(id, window.PEER_OPTS);
+}
+function lock(on) { $('create').disabled = $('joinBtn').disabled = on; }
+
+// ---------- Host ----------
+$('create').onclick = () => {
+  const name = myName(); if (!name) return;
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  roomCode = Array.from({length: 5}, () => abc[Math.random() * abc.length | 0]).join('');
+  peer = makePeer(PREFIX + roomCode); if (!peer) return;
+  lock(true); status('Raum wird erstellt …');
+  peer.on('open', () => {
+    isHost = true; status('');
+    S.players = [{id: myId, name, hand: [], online: true, safe: false}];
+    broadcast();
+  });
+  peer.on('connection', c => {
+    c.on('data', m => onClientData(c, m));
+    c.on('close', () => {
+      const p = S.players.find(p => conns[p.id] === c);
+      if (!p) return;
+      delete conns[p.id];
+      if (S.started) p.online = false; else S.players = S.players.filter(x => x !== p);
+      broadcast();
+    });
+  });
+  peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+  peer.on('error', e => { status('Verbindungsfehler: ' + e.type); if (!isHost) lock(false); });
+};
+
+function onClientData(c, m) {
+  if (!m || typeof m !== 'object') return;
+  if (m.type === 'hello') {
+    const id = String(m.id);
+    let p = S.players.find(p => p.id === id);
+    if (!p) {
+      if (S.started || S.players.length >= 8) return c.send({type: 'reject', why: S.started ? 'Die Runde läuft schon.' : 'Der Raum ist voll.'});
+      p = {id, name: String(m.name).slice(0, 14), hand: [], online: true, safe: false};
+      S.players.push(p);
+    }
+    if (p.id === myId) return;
+    p.online = true; conns[p.id] = c;
+    broadcast();
+  } else {
+    const id = Object.keys(conns).find(k => conns[k] === c);
+    if (id) act(id, m);
+  }
+}
+
+function newDeck() {
+  const d = [];
+  for (const c of 'rygb') {
+    d.push({c, v: '0'});
+    for (const v of ['1','2','3','4','5','6','7','8','9','skip','rev','d2']) d.push({c, v}, {c, v});
+  }
+  for (let i = 0; i < 4; i++) d.push({c: 'w', v: 'wild'}, {c: 'w', v: 'd4'});
+  return shuffle(d.map((card, i) => ({...card, id: i})));
+}
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function give(p, n) {
+  const got = [];
+  while (n--) {
+    if (!S.deck.length) S.deck = shuffle(S.pile.splice(0, S.pile.length - 1));
+    if (!S.deck.length) break;
+    got.push(S.deck.pop());
+  }
+  p.hand.push(...got);
+  if (got.length) p.safe = false;
+  return got;
+}
+const nextIndex = (steps = 1) => {
+  const n = S.players.length;
+  return ((S.turn + S.dir * steps) % n + n) % n;
+};
+const canPlay = (card, color, top) => card.c === 'w' || card.c === color || card.v === top.v;
+
+function startRound() {
+  S.players = S.players.filter(p => p.online);
+  if (S.players.length < 2) { S.started = false; return; }
+  S.deck = newDeck(); S.pile = []; S.dir = 1; S.drawn = null; S.winner = null; S.started = true;
+  S.players.forEach(p => { p.hand = []; p.safe = false; give(p, 7); });
+  // Erste offene Karte ist immer eine Zahl
+  const i = S.deck.findIndex(c => c.c !== 'w' && !isNaN(c.v));
+  S.pile.push(...S.deck.splice(i, 1));
+  S.color = S.pile[0].c;
+  S.turn = Math.random() * S.players.length | 0;
+  S.log = 'Neue Runde!';
+}
+
+function act(id, m) {
+  const i = S.players.findIndex(p => p.id === id), p = S.players[i];
+  if (!p) return;
+  if (m.type === 'start') { if (id === myId) startRound(); return broadcast(); }
+  if (!S.started || S.winner) return;
+
+  if (m.type === 'call') {
+    if (p.hand.length > 2) return;
+    p.safe = true; S.log = p.name + ': „Letzte Karte!“';
+  } else if (m.type === 'catch') {
+    const victims = S.players.filter(x => x !== p && x.hand.length === 1 && !x.safe);
+    if (!victims.length) return;
+    victims.forEach(v => give(v, 2));
+    S.log = p.name + ' hat ' + victims.map(v => v.name).join(', ') + ' erwischt: +2';
+  } else if (m.type === 'skip') {
+    if (id !== myId || S.players[S.turn].online) return;
+    S.drawn = null; S.turn = nextIndex();
+  } else {
+    if (i !== S.turn) return;
+    if (m.type === 'draw') {
+      if (S.drawn !== null) return;
+      const [card] = give(p, 1);
+      S.log = p.name + ' zieht eine Karte.';
+      if (card && canPlay(card, S.color, S.pile.at(-1))) S.drawn = card.id;
+      else S.turn = nextIndex();
+    } else if (m.type === 'pass') {
+      if (S.drawn === null) return;
+      S.drawn = null; S.turn = nextIndex();
+    } else if (m.type === 'play') {
+      const k = p.hand.findIndex(c => c.id === m.card);
+      const card = p.hand[k];
+      if (!card || (S.drawn !== null && card.id !== S.drawn) || !canPlay(card, S.color, S.pile.at(-1))) return;
+      if (card.c === 'w' && !Object.hasOwn(COLORS, m.color)) return;
+      p.hand.splice(k, 1); S.pile.push(card); S.drawn = null;
+      S.color = card.c === 'w' ? m.color : card.c;
+      S.log = p.name + ' legt eine Karte.';
+      let steps = 1;
+      if (card.v === 'rev') { S.dir *= -1; if (S.players.length === 2) steps = 2; }
+      if (card.v === 'skip') steps = 2;
+      if (card.v === 'd2' || card.v === 'd4') {
+        const victim = S.players[nextIndex()], n = card.v === 'd2' ? 2 : 4;
+        give(victim, n); steps = 2;
+        S.log = victim.name + ' muss ' + n + ' Karten ziehen.';
+      }
+      if (!p.hand.length) S.winner = p.name;
+      else S.turn = nextIndex(steps);
+    } else return;
+  }
+  broadcast();
+}
+
+function viewFor(p) {
+  return {
+    type: 'state', started: S.started, color: S.color, top: S.pile.at(-1) || null,
+    turn: S.turn, winner: S.winner, log: S.log,
+    players: S.players.map(x => ({id: x.id, name: x.name, n: x.hand.length, online: x.online})),
+    hand: p.hand, drawn: S.players[S.turn] === p ? S.drawn : null,
+    canCatch: S.players.some(x => x !== p && x.hand.length === 1 && !x.safe),
+    safe: p.safe
+  };
+}
+function broadcast() {
+  for (const p of S.players) {
+    if (p.id === myId) { view = viewFor(p); render(); }
+    else if (conns[p.id]?.open) conns[p.id].send(viewFor(p));
+  }
+}
+
+// ---------- Mitspieler ----------
+$('joinBtn').onclick = () => {
+  const name = myName(); if (!name) return;
+  roomCode = $('join').value.trim().toUpperCase();
+  if (roomCode.length !== 5) return status('Der Raum-Code hat 5 Zeichen.');
+  peer = makePeer(undefined); if (!peer) return;
+  lock(true); status('Verbinde …');
+  const fail = t => { status(t); lock(false); peer.destroy(); };
+  const timer = setTimeout(() => fail('Keine Verbindung. Stimmt der Code? Sonst anderes WLAN/Mobilfunk probieren.'), 15000);
+  peer.on('error', e => { clearTimeout(timer); fail(e.type === 'peer-unavailable' ? 'Diesen Raum gibt es nicht.' : 'Verbindungsfehler: ' + e.type); });
+  peer.on('open', () => {
+    hostConn = peer.connect(PREFIX + roomCode, {reliable: true});
+    hostConn.on('open', () => hostConn.send({type: 'hello', id: myId, name}));
+    hostConn.on('data', m => {
+      clearTimeout(timer);
+      if (m.type === 'reject') return fail(m.why);
+      status(''); view = m; render();
+    });
+    hostConn.on('close', () => { status('Verbindung zum Host verloren. Seite neu laden und wieder beitreten.'); lock(false); });
+  });
+};
+
+// ---------- Anzeige ----------
+function send(m) { isHost ? act(myId, m) : hostConn?.open && hostConn.send(m); }
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  e.className = cls; if (text !== undefined) e.textContent = text;
+  return e;
+}
+function paint(e, card) {
+  e.textContent = LABEL[card.v] || card.v;
+  e.title = (COLORS[card.c] || 'Farbwahl') + ' ' + e.textContent;
+}
+
+// ---------- Animationen ----------
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let prev = null;
+const box = e => e.getBoundingClientRect();
+function fly(card, from, to, delay = 0, done) {
+  const c = el('div', 'card fly ' + (card ? card.c : 'back'));
+  if (card) paint(c, card);
+  // Startpunkt und Ziel: Mitte des jeweiligen Elements
+  c.style.left = to.left + to.width / 2 - 35 + 'px';
+  c.style.top = to.top + to.height / 2 - 52 + 'px';
+  document.body.append(c);
+  const dx = from.left + from.width / 2 - to.left - to.width / 2;
+  const dy = from.top + from.height / 2 - to.top - to.height / 2;
+  const small = card ? 1 : .55;
+  c.animate([
+    {transform: `translate(${dx}px,${dy}px) rotate(${card ? -25 : 0}deg)`},
+    {transform: `translate(0,0) rotate(${card ? 360 : 180}deg) scale(${small})`}
+  ], {duration: 450, delay, easing: 'cubic-bezier(.3,.7,.3,1)', fill: 'both'})
+    .onfinish = () => { c.remove(); done?.(); };
+}
+function banner(text) {
+  const b = el('div', 'banner', text);
+  document.body.append(b);
+  b.animate([
+    {transform: 'translate(-50%,-50%) scale(.2)', opacity: 0},
+    {transform: 'translate(-50%,-50%) scale(1.15)', opacity: 1, offset: .25},
+    {transform: 'translate(-50%,-50%) scale(1)', opacity: 1, offset: .75},
+    {transform: 'translate(-50%,-90%) scale(1)', opacity: 0}
+  ], {duration: 1300, fill: 'both'}).onfinish = () => b.remove();
+}
+function confetti() {
+  for (let i = 0; i < 80; i++) {
+    const c = el('div', 'confetti');
+    c.style.left = Math.random() * 100 + 'vw';
+    c.style.background = ['#d62839', '#fca311', '#2a9d4b', '#2563c9'][i % 4];
+    document.body.append(c);
+    c.animate([{transform: 'translateY(0) rotate(0)'}, {transform: `translateY(105vh) rotate(${Math.random() * 1000}deg)`}],
+      {duration: 1800 + Math.random() * 1500, delay: Math.random() * 600, fill: 'both'}).onfinish = () => c.remove();
+  }
+}
+function animateChange(old, v, handBefore) {
+  if (calm.matches || !v.started) return;
+  const seat = i => v.players[i].id === myId ? box($('hand')) : box($('players').children[i]);
+  const newRound = !old || !old.started || (old.winner && !v.winner);
+  const cards = [...$('hand').children];
+  if (newRound) {
+    v.players.forEach((p, i) => [0, 1, 2].forEach(k => fly(null, box($('draw')), seat(i), (k * v.players.length + i) * 60)));
+    cards.forEach((c, i) => c.animate([{opacity: 0, transform: 'translateY(30px)'}, {opacity: 1, transform: 'none'}], {duration: 300, delay: 300 + i * 90, fill: 'backwards'}));
+    return;
+  }
+  const played = old.top.id !== v.top.id;
+  if (played) {
+    const actor = v.players.findIndex(p => p.id === old.players[old.turn]?.id);
+    if (actor >= 0) {
+      const from = handBefore.get(v.top.id) || box($('players').children[actor]);
+      // Bis die Karte landet, bleibt die alte oben liegen
+      const cover = el('div', 'card fly ' + old.top.c), r = box($('top'));
+      paint(cover, old.top);
+      cover.style.cssText = `left:${r.left}px;top:${r.top}px;z-index:10`;
+      document.body.append(cover);
+      fly(v.top, from, r, 0, () => {
+        cover.remove();
+        $('top').animate([{transform: 'scale(1.25)'}, {transform: 'scale(1)'}], 200);
+      });
+    }
+    const text = {skip: '⊘ Aussetzen!', rev: '⇄ Richtungswechsel!', d2: '+2!', d4: '+4!'}[v.top.v];
+    if (text) banner(text);
+  }
+  v.players.forEach((p, i) => {
+    const before = old.players.find(x => x.id === p.id);
+    for (let k = 0; before && k < p.n - before.n; k++) fly(null, box($('draw')), seat(i), (played ? 450 : 0) + k * 140);
+  });
+  cards.filter(c => !handBefore.has(+c.dataset.id)).forEach((c, i) =>
+    c.animate([{opacity: 0, transform: 'translateY(-25px) scale(.6)'}, {opacity: 1, transform: 'none'}],
+      {duration: 300, delay: (played ? 800 : 350) + i * 140, fill: 'backwards'}));
+  if (v.winner && !old.winner) { banner('🏆 ' + v.winner); confetti(); }
+  if (v.log !== old.log && v.log.includes('Letzte Karte!')) banner('Letzte Karte!');
+}
+
+function render() {
+  const v = view, old = prev;
+  prev = v;
+  const handBefore = new Map([...$('hand').children].map(c => [+c.dataset.id, box(c)]));
+  $('start').hidden = true;
+  $('lobby').hidden = v.started;
+  $('game').hidden = !v.started;
+  if (!v.started) {
+    $('code').textContent = roomCode;
+    $('list').replaceChildren(...v.players.map(p => el('div', 'p', p.name)));
+    $('go').hidden = !isHost;
+    $('go').disabled = v.players.length < 2;
+    $('wait').textContent = isHost ? 'Lass diesen Tab offen, du bist der Host.' : 'Warte, bis der Host startet …';
+    return;
+  }
+  const cur = v.players[v.turn];
+  const mine = cur?.id === myId && !v.winner;
+  // Du sitzt immer unten, die anderen folgen im Uhrzeigersinn
+  const me = v.players.findIndex(p => p.id === myId), n = v.players.length;
+  $('players').replaceChildren(...v.players.map((p, i) => {
+    const d = el('div', 'p' + (i === v.turn ? ' turn' : ''));
+    d.append(el('div', '', p.id === myId ? 'Du' : p.name),
+      el('small', '', p.online ? p.n + (p.n === 1 ? ' Karte' : ' Karten') : 'offline'));
+    const a = Math.PI / 2 + 2 * Math.PI * ((i - me + n) % n) / n;
+    d.style.left = 50 + 39 * Math.cos(a) + '%';
+    d.style.top = 50 + 42 * Math.sin(a) + '%';
+    return d;
+  }));
+  $('info').textContent = v.log;
+  $('top').className = 'card ' + v.top.c;
+  paint($('top'), v.top);
+  $('turnText').textContent = v.winner ? '🏆 ' + v.winner + ' hat gewonnen!'
+    : (mine ? 'Du bist dran!' : cur.name + ' ist dran.') + ' Farbe: ' + COLORS[v.color];
+  $('draw').disabled = !mine || v.drawn !== null;
+  $('pass').hidden = !(mine && v.drawn !== null);
+  $('call').hidden = !!v.winner || v.safe || v.hand.length > 2 || !v.hand.length;
+  $('catch').hidden = !!v.winner || !v.canCatch;
+  $('skip').hidden = !(isHost && !v.winner && !cur.online);
+  $('again').hidden = !(isHost && v.winner);
+  const order = 'rygbw';
+  $('hand').replaceChildren(...[...v.hand]
+    .sort((a, b) => order.indexOf(a.c) - order.indexOf(b.c) || a.v.localeCompare(b.v))
+    .map(card => {
+      const b = el('button', 'card ' + card.c);
+      paint(b, card);
+      b.dataset.id = card.id;
+      b.disabled = !mine || !canPlay(card, v.color, v.top) || (v.drawn !== null && card.id !== v.drawn);
+      b.onclick = () => card.c === 'w' ? pickColor(card.id) : send({type: 'play', card: card.id});
+      return b;
+    }));
+  animateChange(old, v, handBefore);
+}
+
+function pickColor(id) {
+  $('pick').onclick = e => {
+    const color = e.target.dataset.c; if (!color) return;
+    $('pick').close(); send({type: 'play', card: id, color});
+  };
+  $('pick').showModal();
+}
+$('draw').onclick = () => send({type: 'draw'});
+$('pass').onclick = () => send({type: 'pass'});
+$('call').onclick = () => send({type: 'call'});
+$('catch').onclick = () => send({type: 'catch'});
+$('skip').onclick = () => send({type: 'skip'});
+$('go').onclick = $('again').onclick = () => send({type: 'start'});
+$('copy').onclick = async () => {
+  const link = location.href.split('#')[0] + '#' + roomCode;
+  try { await navigator.clipboard.writeText(link); status('Link kopiert!'); }
+  catch { status(link); }
+};
+</script>
+</body>
+</html>
