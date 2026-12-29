@@ -34,6 +34,8 @@ button:disabled{opacity:.45;cursor:default}
 dialog{margin:auto;border:0;border-radius:14px;padding:20px;background:#1f2f52;color:#fff;text-align:center}
 dialog::backdrop{background:#000a}
 [hidden]{display:none!important}
+#game.cool #hand,#game.cool #draw,#game.cool #pass{pointer-events:none;opacity:.7}
+#call.urgent{background:#d62839;color:#fff;font-size:24px;padding:14px 28px;animation:pulse .6s infinite}
 .fly{position:fixed;margin:0;z-index:20;pointer-events:none}
 #players .p.turn{animation:pulse 1.2s infinite}
 @keyframes pulse{50%{box-shadow:0 0 18px 5px #fca311aa}}
@@ -78,7 +80,6 @@ dialog::backdrop{background:#000a}
   <div class="row">
     <button id="pass">Weiter</button>
     <button id="call">Letzte Karte!</button>
-    <button id="catch">Erwischt!</button>
     <button id="skip">Offline-Spieler überspringen</button>
     <button id="again">Neue Runde</button>
   </div>
@@ -112,7 +113,7 @@ $('join').value = location.hash.slice(1).toUpperCase();
 
 let peer, hostConn, view, isHost = false, roomCode = '';
 // Nur der Host hat den vollständigen Spielstand
-const S = {players: [], started: false, deck: [], pile: [], color: null, turn: 0, dir: 1, drawn: null, winner: null, log: ''};
+const S = {players: [], started: false, deck: [], pile: [], color: null, turn: 0, dir: 1, drawn: null, stack: 0, lockUntil: 0, winner: null, log: ''};
 const conns = {};
 
 const status = t => $('status').textContent = t;
@@ -201,12 +202,18 @@ const nextIndex = (steps = 1) => {
   const n = S.players.length;
   return ((S.turn + S.dir * steps) % n + n) % n;
 };
-const canPlay = (card, color, top) => card.c === 'w' || card.c === color || card.v === top.v;
+// Liegt eine +2-Strafe an, darf man nur mit +2 kontern (Farbe egal)
+const canPlay = (card, color, top, stack) => stack ? card.v === 'd2' : card.c === 'w' || card.c === color || card.v === top.v;
+const COOLDOWN = 1200;
 
+const CALL_MS = 3000;
+const stopTimers = () => S.players.forEach(p => { clearTimeout(p.timer); p.timer = null; });
 function startRound() {
+  stopTimers();
   S.players = S.players.filter(p => p.online);
   if (S.players.length < 2) { S.started = false; return; }
-  S.deck = newDeck(); S.pile = []; S.dir = 1; S.drawn = null; S.winner = null; S.started = true;
+  S.deck = newDeck(); S.pile = []; S.dir = 1; S.drawn = null; S.stack = 0; S.winner = null; S.started = true;
+  S.lockUntil = Date.now() + COOLDOWN;
   S.players.forEach(p => { p.hand = []; p.safe = false; give(p, 7); });
   // Erste offene Karte ist immer eine Zahl
   const i = S.deck.findIndex(c => c.c !== 'w' && !isNaN(c.v));
@@ -223,20 +230,23 @@ function act(id, m) {
   if (!S.started || S.winner) return;
 
   if (m.type === 'call') {
-    if (p.hand.length > 2) return;
-    p.safe = true; S.log = p.name + ': „Letzte Karte!“';
-  } else if (m.type === 'catch') {
-    const victims = S.players.filter(x => x !== p && x.hand.length === 1 && !x.safe);
-    if (!victims.length) return;
-    victims.forEach(v => give(v, 2));
-    S.log = p.name + ' hat ' + victims.map(v => v.name).join(', ') + ' erwischt: +2';
+    if (p.hand.length !== 1 || p.safe) return;
+    p.safe = true; clearTimeout(p.timer); p.timer = null;
+    S.log = p.name + ': „Letzte Karte!“';
   } else if (m.type === 'skip') {
     if (id !== myId || S.players[S.turn].online) return;
     S.drawn = null; S.turn = nextIndex();
   } else {
-    if (i !== S.turn) return;
+    if (i !== S.turn || Date.now() < S.lockUntil) return;
     if (m.type === 'draw') {
       if (S.drawn !== null) return;
+      S.lockUntil = Date.now() + COOLDOWN;
+      if (S.stack) {
+        give(p, S.stack);
+        S.log = p.name + ' zieht ' + S.stack + ' Strafkarten.';
+        S.stack = 0; S.turn = nextIndex();
+        return broadcast();
+      }
       const [card] = give(p, 1);
       S.log = p.name + ' zieht eine Karte.';
       if (card && canPlay(card, S.color, S.pile.at(-1))) S.drawn = card.id;
@@ -247,21 +257,30 @@ function act(id, m) {
     } else if (m.type === 'play') {
       const k = p.hand.findIndex(c => c.id === m.card);
       const card = p.hand[k];
-      if (!card || (S.drawn !== null && card.id !== S.drawn) || !canPlay(card, S.color, S.pile.at(-1))) return;
+      if (!card || (S.drawn !== null && card.id !== S.drawn) || !canPlay(card, S.color, S.pile.at(-1), S.stack)) return;
       if (card.c === 'w' && !Object.hasOwn(COLORS, m.color)) return;
       p.hand.splice(k, 1); S.pile.push(card); S.drawn = null;
       S.color = card.c === 'w' ? m.color : card.c;
       S.log = p.name + ' legt eine Karte.';
+      S.lockUntil = Date.now() + COOLDOWN;
       let steps = 1;
       if (card.v === 'rev') { S.dir *= -1; if (S.players.length === 2) steps = 2; }
       if (card.v === 'skip') steps = 2;
-      if (card.v === 'd2' || card.v === 'd4') {
-        const victim = S.players[nextIndex()], n = card.v === 'd2' ? 2 : 4;
-        give(victim, n); steps = 2;
-        S.log = victim.name + ' muss ' + n + ' Karten ziehen.';
+      if (card.v === 'd2') { S.stack += 2; S.log = p.name + ' legt +2. Stapel: +' + S.stack; }
+      if (card.v === 'd4') {
+        const victim = S.players[nextIndex()];
+        give(victim, 4); steps = 2;
+        S.log = victim.name + ' muss 4 Karten ziehen.';
       }
-      if (!p.hand.length) S.winner = p.name;
+      if (!p.hand.length) { S.winner = p.name; stopTimers(); }
       else S.turn = nextIndex(steps);
+      // Nur noch 1 Karte und nicht gerufen: 3 Sekunden Zeit, sonst 2 Strafkarten
+      if (p.hand.length === 1 && !p.safe) p.timer = setTimeout(() => {
+        p.timer = null;
+        give(p, 2);
+        S.log = p.name + ' hat „Letzte Karte!“ vergessen: +2';
+        broadcast();
+      }, CALL_MS);
     } else return;
   }
   broadcast();
@@ -273,8 +292,8 @@ function viewFor(p) {
     turn: S.turn, winner: S.winner, log: S.log,
     players: S.players.map(x => ({id: x.id, name: x.name, n: x.hand.length, online: x.online})),
     hand: p.hand, drawn: S.players[S.turn] === p ? S.drawn : null,
-    canCatch: S.players.some(x => x !== p && x.hand.length === 1 && !x.safe),
-    safe: p.safe
+    safe: p.safe, mustCall: !!p.timer, stack: S.stack,
+    cool: Math.max(0, S.lockUntil - Date.now())
   };
 }
 function broadcast() {
@@ -320,7 +339,7 @@ function paint(e, card) {
 
 // ---------- Animationen ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-let prev = null;
+let prev = null, coolTimer;
 const box = e => e.getBoundingClientRect();
 function fly(card, from, to, delay = 0, done) {
   const c = el('div', 'card fly ' + (card ? card.c : 'back'));
@@ -383,7 +402,7 @@ function animateChange(old, v, handBefore) {
         $('top').animate([{transform: 'scale(1.25)'}, {transform: 'scale(1)'}], 200);
       });
     }
-    const text = {skip: '⊘ Aussetzen!', rev: '⇄ Richtungswechsel!', d2: '+2!', d4: '+4!'}[v.top.v];
+    const text = {skip: '⊘ Aussetzen!', rev: '⇄ Richtungswechsel!', d2: '+' + v.stack + '!', d4: '+4!'}[v.top.v];
     if (text) banner(text);
   }
   v.players.forEach((p, i) => {
@@ -394,7 +413,8 @@ function animateChange(old, v, handBefore) {
     c.animate([{opacity: 0, transform: 'translateY(-25px) scale(.6)'}, {opacity: 1, transform: 'none'}],
       {duration: 300, delay: (played ? 800 : 350) + i * 140, fill: 'backwards'}));
   if (v.winner && !old.winner) { banner('🏆 ' + v.winner); confetti(); }
-  if (v.log !== old.log && v.log.includes('Letzte Karte!')) banner('Letzte Karte!');
+  if (v.log !== old.log && v.log.includes('Letzte Karte!')) banner(v.log.includes('vergessen') ? 'Vergessen! +2' : 'Letzte Karte!');
+  if (v.mustCall && !old.mustCall) banner('Schnell rufen!');
 }
 
 function render() {
@@ -431,9 +451,16 @@ function render() {
   $('turnText').textContent = v.winner ? '🏆 ' + v.winner + ' hat gewonnen!'
     : (mine ? 'Du bist dran!' : cur.name + ' ist dran.') + ' Farbe: ' + COLORS[v.color];
   $('draw').disabled = !mine || v.drawn !== null;
+  $('draw').textContent = v.stack ? '+' + v.stack + ' ZIEHEN' : 'ZIEHEN';
+  if (v !== old) {
+    // Kurze Pause nach jedem Zug
+    clearTimeout(coolTimer);
+    $('game').classList.toggle('cool', v.cool > 0);
+    coolTimer = setTimeout(() => $('game').classList.remove('cool'), v.cool);
+  }
   $('pass').hidden = !(mine && v.drawn !== null);
-  $('call').hidden = !!v.winner || v.safe || v.hand.length > 2 || !v.hand.length;
-  $('catch').hidden = !!v.winner || !v.canCatch;
+  $('call').hidden = !!v.winner || v.safe || v.hand.length !== 1;
+  $('call').classList.toggle('urgent', v.mustCall);
   $('skip').hidden = !(isHost && !v.winner && !cur.online);
   $('again').hidden = !(isHost && v.winner);
   const order = 'rygbw';
@@ -443,7 +470,7 @@ function render() {
       const b = el('button', 'card ' + card.c);
       paint(b, card);
       b.dataset.id = card.id;
-      b.disabled = !mine || !canPlay(card, v.color, v.top) || (v.drawn !== null && card.id !== v.drawn);
+      b.disabled = !mine || !canPlay(card, v.color, v.top, v.stack) || (v.drawn !== null && card.id !== v.drawn);
       b.onclick = () => card.c === 'w' ? pickColor(card.id) : send({type: 'play', card: card.id});
       return b;
     }));
@@ -460,7 +487,6 @@ function pickColor(id) {
 $('draw').onclick = () => send({type: 'draw'});
 $('pass').onclick = () => send({type: 'pass'});
 $('call').onclick = () => send({type: 'call'});
-$('catch').onclick = () => send({type: 'catch'});
 $('skip').onclick = () => send({type: 'skip'});
 $('go').onclick = $('again').onclick = () => send({type: 'start'});
 $('copy').onclick = async () => {
