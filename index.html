@@ -88,6 +88,13 @@ html{scrollbar-gutter:stable}
 #scoreList b{float:right;color:#fca311}
 #scoreList li.me{font-weight:700}
 @media (max-width:700px){#score:not([open]){width:auto}#score:not([open]) summary span{display:none}}
+.maxrow{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+select{padding:8px 14px;border-radius:8px;border:0;font-size:17px;font-family:inherit;background:#fff;color:#14213d}
+#ring.compact #players .p{min-width:66px;padding:2px 3px;font-size:12px;border-width:2px}
+#ring.compact #players .p div:not(.fan,.fanrow){max-width:70px;line-height:16px;margin-bottom:0}
+#ring.compact #players .p small{font-size:11px}
+#ring.compact .fan{margin:0}#ring.compact .fanrow{padding:1px 2px 3px}
+#ring.compact .tag{display:none}
 </style>
 </head>
 <body>
@@ -96,6 +103,9 @@ html{scrollbar-gutter:stable}
 
 <section id="start" class="box">
   <input id="name" maxlength="14" placeholder="Dein Name">
+  <label class="maxrow">Maximale Spieler
+    <select id="max"></select>
+  </label>
   <div class="row"><button id="create">Neuen Raum erstellen</button></div>
   <p class="msg">oder einem Raum beitreten</p>
   <input id="join" maxlength="5" placeholder="Raum-Code" autocapitalize="characters">
@@ -106,7 +116,7 @@ html{scrollbar-gutter:stable}
   <p class="msg">Raum-Code</p>
   <div class="code" id="code"></div>
   <div class="row"><button id="copy">Einladungslink kopieren</button></div>
-  <p class="msg">Spieler (2–8):</p>
+  <p class="msg" id="count"></p>
   <div class="row" id="list"></div>
   <p class="msg" id="wait"></p>
   <div class="row"><button id="go">Spiel starten</button></div>
@@ -171,6 +181,9 @@ let peer, hostConn, view, isHost = false, roomCode = '';
 // Nur der Host hat den vollständigen Spielstand
 const S = {players: [], started: false, deck: [], pile: [], color: null, turn: 0, dir: 1, wins: {}, drawn: null, stack: 0, lockUntil: 0, winner: null, log: ''};
 const conns = {};
+for (let i = 2; i <= 12; i++) $('max').add(new Option(i, i));
+$('max').value = 8;
+try { $('max').value = localStorage.getItem('lk-max') || 8; } catch {}
 const banned = new Set();
 const lastSeen = {};
 const TIMEOUT = 20000, SKIP_MS = 8000;
@@ -232,6 +245,8 @@ $('create').onclick = () => {
   roomCode = Array.from({length: 5}, () => abc[Math.random() * abc.length | 0]).join('');
   peer = makePeer(PREFIX + roomCode); if (!peer) return;
   lock(true); status('Raum wird erstellt …');
+  S.max = +$('max').value;
+  try { localStorage.setItem('lk-max', S.max); } catch {}
   peer.on('open', () => {
     isHost = true; status('');
     S.players = [{id: myId, name, hand: [], online: true, safe: false}];
@@ -255,7 +270,7 @@ function onClientData(c, m) {
     if (banned.has(id)) return c.send({type: 'reject', why: 'Du wurdest vom Host entfernt.'});
     let p = S.players.find(p => p.id === id);
     if (!p) {
-      if (S.started || S.players.length >= 8) return c.send({type: 'reject', why: S.started ? 'Die Runde läuft schon.' : 'Der Raum ist voll.'});
+      if (S.started || S.players.length >= S.max) return c.send({type: 'reject', why: S.started ? 'Die Runde läuft schon.' : 'Der Raum ist voll.'});
       p = {id, name: String(m.name).slice(0, 14), hand: [], online: true, safe: false};
       S.players.push(p);
     }
@@ -280,6 +295,8 @@ function newDeck() {
     for (const v of ['1','2','3','4','5','6','7','8','9','skip','rev','d2']) d.push({c, v}, {c, v});
   }
   for (let i = 0; i < 4; i++) d.push({c: 'w', v: 'wild'}, {c: 'w', v: 'd4'});
+  // Ab 9 Spielern wird mit zwei Kartensätzen gespielt
+  if (S.players.length > 8) d.push(...d);
   return shuffle(d.map((card, i) => ({...card, id: i})));
 }
 function shuffle(a) {
@@ -413,7 +430,7 @@ function removePlayer(id, text) {
 
 function viewFor(p) {
   return {
-    type: 'state', started: S.started, color: S.color, top: S.pile.at(-1) || null,
+    type: 'state', max: S.max, started: S.started, color: S.color, top: S.pile.at(-1) || null,
     turn: S.turn, dir: S.dir, winner: S.winner, log: S.log,
     players: S.players.map(x => ({id: x.id, name: x.name, n: x.hand.length, wins: S.wins[x.id] || 0, online: x.online})),
     hand: p.hand, drawn: S.players[S.turn] === p ? S.drawn : null,
@@ -554,10 +571,11 @@ function animateChange(old, v, handBefore) {
 // Verdeckte Karten eines Mitspielers, wie in der Hand gehalten.
 // Der Kasten wächst mit: erst breiter, dann kommt eine weitere Reihe dazu.
 function cardFan(count, ringWidth) {
-  const wide = ringWidth > 520;
+  const wide = ringWidth > 520, many = crowded(view.players.length, ringWidth);
   const few = view.players.length === 2; // nur dann ist oben viel Platz
-  const w = wide ? 30 : 22, step = wide ? 11 : few ? 8 : 7;
-  const maxWidth = wide ? 166 : few ? 134 : 66;
+  const w = many ? (wide ? 20 : 15) : wide ? 30 : 22;
+  const step = many ? (wide ? 7 : 5) : wide ? 11 : few ? 8 : 7;
+  const maxWidth = many ? (wide ? 100 : 62) : wide ? 166 : few ? 134 : 66;
   const perRow = Math.floor((maxWidth - w) / step) + 1;
   const fan = el('div', 'fan');
   for (let done = 0; done < count; done += perRow) {
@@ -577,10 +595,39 @@ function cardFan(count, ringWidth) {
   return fan;
 }
 
+// Bei vielen Spielern sitzen sie links, oben und rechts statt im Kreis
+const crowded = (n, W) => n >= (W > 520 ? 9 : 7);
+
+function layoutEdges(W, seats) {
+  const wide = W > 520, m = seats.length - 1;
+  const me = view.players.findIndex(p => p.id === myId);
+  const others = seats.slice(1).map((_, j) => seats[(me + 1 + j) % seats.length]); // ab dir im Uhrzeigersinn
+  let top = m % 2 ? 3 : 2;
+  if (wide && m >= 8) top += 2;
+  const side = (m - top) / 2;
+  const left = others.slice(0, side), upper = others.slice(side, side + top), right = others.slice(side + top);
+  const tallest = list => Math.max(0, ...list.map(d => d.offsetHeight));
+  const topH = tallest(upper), colH = tallest([...left, ...right]), meH = seats[me].offsetHeight;
+  const colW = Math.max(0, ...[...left, ...right].map(d => d.offsetWidth));
+  const H = Math.ceil(Math.max(topH + side * (colH + 8) + meH + 8, 2 * (topH + 66), 2 * (meH + 100)));
+  const put = (d, x, y) => { d.style.left = x + 'px'; d.style.top = y + 'px'; };
+  const space = (H - topH - meH) / side;
+  left.forEach((d, i) => put(d, d.offsetWidth / 2, H - meH - space * (i + .5)));
+  right.forEach((d, i) => put(d, W - d.offsetWidth / 2, topH + space * (i + .5)));
+  upper.forEach((d, i) => put(d, W * (i + .5) / top, d.offsetHeight / 2));
+  put(seats[me], W / 2, H - meH / 2);
+  $('ring').style.height = H + 'px';
+  // Pfeile rund um die Mitte
+  drawArrows(W, H, 4, Math.min(W / 2 - colW - 12, 200), Math.min(H / 2 - topH - 8, H / 2 - meH - 8, 170));
+}
+
 // Sitze platzieren: Tisch so hoch wie nötig, damit nichts überlappt oder übersteht
 function layoutSeats() {
   const ring = $('ring'), W = ring.clientWidth, seats = [...$('players').children];
   if (!W) return;
+  const many = crowded(seats.length, W);
+  ring.classList.toggle('compact', many);
+  if (many) return layoutEdges(W, seats);
   const clamp = (x, half, max) => Math.min(max - half, Math.max(half, x));
   let H = Math.round(Math.max(300, Math.min(470, innerHeight * (W > 520 ? .52 : .42))));
   const hits = (a, b) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 + 3 && Math.abs(a.y - b.y) < (a.h + b.h) / 2 + 3;
@@ -600,12 +647,12 @@ function layoutSeats() {
     d.style.left = `clamp(${w}px, ${d.dataset.x}%, calc(100% - ${w}px))`;
     d.style.top = `clamp(${h}px, ${d.dataset.y}%, calc(100% - ${h}px))`;
   }
-  drawArrows(W, H);
+  drawArrows(W, H, view.players.length, W * .46 - 24, H / 2 - 36);
 }
 
 // Dünne Pfeile zwischen den Sitzen zeigen die Spielrichtung
-function drawArrows(W, H) {
-  const n = view.players.length, dir = view.dir, rx = W * .46 - 24, ry = H / 2 - 36;
+function drawArrows(W, H, n, rx, ry) {
+  const dir = view.dir;
   const point = a => [W / 2 + rx * Math.cos(a), H / 2 + ry * Math.sin(a)];
   const span = Math.min(.55, 1.8 / n);
   let svg = '';
@@ -655,6 +702,7 @@ function render() {
   $('game').hidden = !v.started;
   if (!v.started) {
     $('code').textContent = roomCode;
+    $('count').textContent = 'Spieler: ' + v.players.length + ' / ' + v.max;
     $('list').replaceChildren(...v.players.map(p => el('div', 'p', p.name)));
     $('go').hidden = !isHost;
     $('go').disabled = v.players.length < 2;
