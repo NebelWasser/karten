@@ -95,6 +95,16 @@ select{padding:8px 14px;border-radius:8px;border:0;font-size:17px;font-family:in
 #ring.compact #players .p small{font-size:11px}
 #ring.compact .fan{margin:0}#ring.compact .fanrow{padding:1px 2px 3px}
 #ring.compact .tag{display:none}
+.card.P,.mini.P{background:#d6337c}.card.T,.mini.T{background:#0f8f94}.card.O,.mini.O{background:#e8630a}.card.V,.mini.V{background:#6b2fb3}
+.mini.r{background:#d62839}.mini.y{background:#d99a00}.mini.g{background:#2a9d4b}.mini.b{background:#2563c9}
+.mini.w{background:conic-gradient(#d62839 25%,#2563c9 0 50%,#2a9d4b 0 75%,#d99a00 0)}
+.mini.face{display:flex;align-items:flex-start;justify-content:flex-start;padding:1px 0 0 1px;font-size:8px;font-weight:900;color:#fff;overflow:hidden;white-space:nowrap}
+#ring[data-c=P]{--felt:#66183c;--rim:#ff5fa8}#ring[data-c=T]{--felt:#0b4a4d;--rim:#2fd6d6}
+#ring[data-c=O]{--felt:#6b3007;--rim:#ff8a33}#ring[data-c=V]{--felt:#361a5c;--rim:#a96bff}
+#ring[data-c=w]{--felt:#33294d;--rim:#c9b8ff}
+.card.long{font-size:19px!important}
+.hint{font-size:13px;opacity:.75;margin:-6px 0 12px}
+.swatch{font-size:14px}
 </style>
 </head>
 <body>
@@ -103,6 +113,10 @@ select{padding:8px 14px;border-radius:8px;border:0;font-size:17px;font-family:in
 
 <section id="start" class="box">
   <input id="name" maxlength="14" placeholder="Dein Name">
+  <label class="maxrow">Spielmodus
+    <select id="mode"></select>
+  </label>
+  <p class="hint" id="modeInfo"></p>
   <label class="maxrow">Maximale Spieler
     <select id="max"></select>
   </label>
@@ -116,6 +130,7 @@ select{padding:8px 14px;border-radius:8px;border:0;font-size:17px;font-family:in
   <p class="msg">Raum-Code</p>
   <div class="code" id="code"></div>
   <div class="row"><button id="copy">Einladungslink kopieren</button></div>
+  <p class="msg" id="modeName"></p>
   <p class="msg" id="count"></p>
   <div class="row" id="list"></div>
   <p class="msg" id="wait"></p>
@@ -155,21 +170,18 @@ select{padding:8px 14px;border-radius:8px;border:0;font-size:17px;font-family:in
 </main>
 
 <dialog id="pick">
-  <p style="margin-bottom:12px">Welche Farbe?</p>
-  <div class="row">
-    <button class="card swatch r" data-c="r" aria-label="Rot">Rot</button>
-    <button class="card swatch y" data-c="y" aria-label="Gelb">Gelb</button>
-    <button class="card swatch g" data-c="g" aria-label="Grün">Grün</button>
-    <button class="card swatch b" data-c="b" aria-label="Blau">Blau</button>
-  </div>
+  <p style="margin-bottom:12px" id="pickTitle"></p>
+  <div class="row" id="pickList"></div>
+  <p style="margin-top:12px"><button id="pickCancel">Abbrechen</button></p>
 </dialog>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const PREFIX = 'letztekarte-v1-';
-const COLORS = {r:'Rot', y:'Gelb', g:'Grün', b:'Blau'};
-const LABEL = {skip:'⊘', rev:'⇄', d2:'+2', wild:'★', d4:'+4'};
+const COLORS = {r:'Rot', y:'Gelb', g:'Grün', b:'Blau', P:'Pink', T:'Türkis', O:'Orange', V:'Lila'};
+const LABEL = {skip:'⊘', rev:'⇄', d1:'+1', d2:'+2', d4:'+4', d5:'+5', wild:'★', wd2:'+2★', wr4:'⇄+4', w6:'+6', w10:'+10',
+  skipall:'⊘all', skip2:'⊘⊘', discard:'🗑', roulette:'🎰', flip:'🔄', wcolor:'🎨', td2:'🎯+2', swap:'🤝'};
 
 let myId;
 try { myId = sessionStorage.getItem('lk-id'); } catch {}
@@ -179,7 +191,7 @@ $('join').value = location.hash.slice(1).toUpperCase();
 
 let peer, hostConn, view, isHost = false, roomCode = '';
 // Nur der Host hat den vollständigen Spielstand
-const S = {players: [], started: false, deck: [], pile: [], color: null, turn: 0, dir: 1, wins: {}, drawn: null, stack: 0, lockUntil: 0, winner: null, log: ''};
+const S = {mode: 'classic', side: 0, queue: [], roulette: false, stackMin: 0, players: [], started: false, deck: [], pile: [], color: null, turn: 0, dir: 1, wins: {}, drawn: null, stack: 0, lockUntil: 0, winner: null, log: ''};
 const conns = {};
 for (let i = 2; i <= 12; i++) $('max').add(new Option(i, i));
 $('max').value = 8;
@@ -189,6 +201,7 @@ const lastSeen = {};
 const TIMEOUT = 20000, SKIP_MS = 8000;
 
 function goOffline(p) {
+  if (S.queue.includes(p)) return removePlayer(p.id);
   if (!S.players.includes(p)) return;
   if (!S.started) { delete conns[p.id]; S.players = S.players.filter(x => x !== p); }
   else if (!p.online) return;
@@ -198,7 +211,7 @@ function goOffline(p) {
 // Wer sich lange nicht meldet (Absturz, Netz weg), gilt als offline
 setInterval(() => {
   if (!isHost) return send({type: 'ping'});
-  for (const p of S.players)
+  for (const p of [...S.players, ...S.queue])
     if (p.id !== myId && p.online && Date.now() - lastSeen[p.id] > TIMEOUT) goOffline(p);
 }, 4000);
 // Ist ein Offline-Spieler dran, geht es nach ein paar Sekunden von selbst weiter
@@ -246,6 +259,8 @@ $('create').onclick = () => {
   peer = makePeer(PREFIX + roomCode); if (!peer) return;
   lock(true); status('Raum wird erstellt …');
   S.max = +$('max').value;
+  S.mode = $('mode').value;
+  try { localStorage.setItem('lk-mode', S.mode); } catch {}
   try { localStorage.setItem('lk-max', S.max); } catch {}
   peer.on('open', () => {
     isHost = true; status('');
@@ -255,7 +270,7 @@ $('create').onclick = () => {
   peer.on('connection', c => {
     c.on('data', m => onClientData(c, m));
     c.on('close', () => {
-      const p = S.players.find(p => conns[p.id] === c);
+      const p = [...S.players, ...S.queue].find(p => conns[p.id] === c);
       if (p) goOffline(p);
     });
   });
@@ -268,18 +283,19 @@ function onClientData(c, m) {
   if (m.type === 'hello') {
     const id = String(m.id);
     if (banned.has(id)) return c.send({type: 'reject', why: 'Du wurdest vom Host entfernt.'});
-    let p = S.players.find(p => p.id === id);
+    let p = [...S.players, ...S.queue].find(p => p.id === id);
     if (!p) {
-      if (S.started || S.players.length >= S.max) return c.send({type: 'reject', why: S.started ? 'Die Runde läuft schon.' : 'Der Raum ist voll.'});
+      if (S.players.length + S.queue.length >= S.max) return c.send({type: 'reject', why: 'Der Raum ist voll.'});
       p = {id, name: String(m.name).slice(0, 14), hand: [], online: true, safe: false};
-      S.players.push(p);
+      if (S.started) { S.queue.push(p); S.log = p.name + ' ist nächste Runde dabei.'; }
+      else S.players.push(p);
     }
     if (p.id === myId) return;
     p.online = true; conns[p.id] = c; lastSeen[p.id] = Date.now();
     broadcast();
   } else {
     const id = Object.keys(conns).find(k => conns[k] === c);
-    const p = S.players.find(x => x.id === id);
+    const p = [...S.players, ...S.queue].find(x => x.id === id);
     if (!p) return;
     lastSeen[id] = Date.now();
     if (m.type === 'leave') return m.quit ? removePlayer(id, ' ist gegangen.') : goOffline(p);
@@ -288,15 +304,51 @@ function onClientData(c, m) {
   }
 }
 
-function newDeck() {
+// ---------- Spielmodi ----------
+const MODES = {
+  classic: {name: 'Klassisch', info: 'Wie bisher, +2 kann man stapeln.'},
+  mercy: {name: 'No Mercy', info: '+4, +6, +10 stapeln, 7 tauscht Hände, 0 gibt Hände weiter, ab 25 Karten raus.'},
+  flip: {name: 'Flip', info: 'Doppelseitige Karten: Mit der Flip-Karte wechselt alles auf die dunkle Seite.'},
+  wild: {name: 'All Wild', info: 'Jede Karte passt immer. Nur die Aktionen zählen.'}
+};
+// Strafkarten je Kartentyp
+const PEN = {d1: 1, d2: 2, d4: 4, d5: 5, wr4: 4, w6: 6, w10: 10};
+const stacks = (mode, card) => mode === 'mercy' ? card.v in PEN : mode === 'classic' ? card.v === 'd2'
+  : mode === 'flip' && (card.v === 'd1' || card.v === 'd5');
+// Liegt eine Strafe an, darf man nur kontern (Farbe egal)
+function canPlay(card, g, top) {
+  if (g.stack) return stacks(g.mode, card) && (g.mode === 'mercy' ? PEN[card.v] >= g.stackMin : PEN[card.v] === g.stackMin);
+  return g.mode === 'wild' || card.c === 'w' || card.c === g.color || card.v === top.v;
+}
+const palette = (mode, side) => mode === 'flip' && side ? ['P', 'T', 'O', 'V'] : ['r', 'y', 'g', 'b'];
+const needsColor = (mode, card) => card.c === 'w' && mode !== 'wild' && card.v !== 'roulette';
+const needsTarget = (mode, card) => (mode === 'wild' && (card.v === 'td2' || card.v === 'swap')) || (mode === 'mercy' && card.v === '7');
+
+const times = (n, make) => Array.from({length: n}, make);
+function faces(colors, list, wilds) {
   const d = [];
-  for (const c of 'rygb') {
-    d.push({c, v: '0'});
-    for (const v of ['1','2','3','4','5','6','7','8','9','skip','rev','d2']) d.push({c, v}, {c, v});
+  for (const c of colors) for (const [v, n] of list) times(n, () => d.push({c, v}));
+  for (const [v, n] of wilds) times(n, () => d.push({c: 'w', v}));
+  return d;
+}
+const numbers = (from, n) => Array.from({length: 10 - from}, (_, i) => [String(i + from), n]);
+function oneDeck() {
+  if (S.mode === 'mercy') return faces('rygb',
+    [...numbers(0, 2), ['skip', 3], ['rev', 3], ['d2', 3], ['d4', 2], ['skipall', 2], ['discard', 3]],
+    [['wr4', 8], ['w6', 4], ['w10', 4], ['roulette', 8]]);
+  if (S.mode === 'wild') return faces('', [],
+    [['wild', 56], ['rev', 8], ['skip', 8], ['skip2', 8], ['d2', 8], ['d4', 8], ['td2', 8], ['swap', 8]]);
+  if (S.mode === 'flip') {
+    const light = faces('rygb', [...numbers(1, 2), ['d1', 2], ['rev', 2], ['skip', 2], ['flip', 2]], [['wild', 4], ['wd2', 4]]);
+    const dark = shuffle(faces('PTOV', [...numbers(1, 2), ['d5', 2], ['rev', 2], ['skipall', 2], ['flip', 2]], [['wild', 4], ['wcolor', 4]]));
+    return light.map((card, i) => ({...card, alt: dark[i]}));
   }
-  for (let i = 0; i < 4; i++) d.push({c: 'w', v: 'wild'}, {c: 'w', v: 'd4'});
+  const d = faces('rygb', [['0', 1], ...numbers(1, 2), ['skip', 2], ['rev', 2], ['d2', 2]], [['wild', 4], ['d4', 4]]);
+  return d;
+}
+function newDeck() {
   // Ab 9 Spielern wird mit zwei Kartensätzen gespielt
-  if (S.players.length > 8) d.push(...d);
+  const d = S.players.length > 8 ? [...oneDeck(), ...oneDeck()] : oneDeck();
   return shuffle(d.map((card, i) => ({...card, id: i})));
 }
 function shuffle(a) {
@@ -314,29 +366,133 @@ function give(p, n) {
   if (got.length) p.safe = false;
   return got;
 }
-const nextIndex = (steps = 1) => {
+// Ziehen, bis eine passende Karte kommt (oder die Gnade endet)
+function drawUntil(p, match) {
+  for (;;) {
+    const [card] = give(p, 1);
+    if (!card || match(card)) return card;
+    if (S.mode === 'mercy' && p.hand.length >= MERCY) return null;
+  }
+}
+const active = () => S.players.filter(p => !p.out);
+function nextIndex(steps = 1) {
   const n = S.players.length;
-  return ((S.turn + S.dir * steps) % n + n) % n;
-};
-// Liegt eine +2-Strafe an, darf man nur mit +2 kontern (Farbe egal)
-const canPlay = (card, color, top, stack) => stack ? card.v === 'd2' : card.c === 'w' || card.c === color || card.v === top.v;
-const COOLDOWN = 1200;
-
-const CALL_MS = 3000;
+  let i = S.turn;
+  while (steps > 0) { i = (i + S.dir + n) % n; if (!S.players[i].out) steps--; }
+  return i;
+}
+const COOLDOWN = 1200, CALL_MS = 3000, MERCY = 25;
 const stopTimers = () => S.players.forEach(p => { clearTimeout(p.timer); p.timer = null; });
+function finish(p) {
+  S.wins[p.id] = (S.wins[p.id] || 0) + 1; S.winner = p.name; S.stack = 0; S.roulette = false; stopTimers();
+}
 function startRound() {
   stopTimers();
-  S.players = shuffle(S.players.filter(p => p.online)); // neue Sitzordnung jede Runde
+  S.players = shuffle([...S.players, ...S.queue].filter(p => p.online)); // neue Sitzordnung jede Runde
+  S.queue = [];
+  S.players.forEach(p => { p.hand = []; p.safe = false; p.out = false; });
   if (S.players.length < 2) { S.started = false; return; }
-  S.deck = newDeck(); S.pile = []; S.dir = 1; S.drawn = null; S.stack = 0; S.winner = null; S.started = true;
+  S.side = 0; S.deck = newDeck(); S.pile = []; S.dir = 1; S.drawn = null; S.stack = 0; S.roulette = false; S.winner = null; S.started = true;
   S.lockUntil = Date.now() + COOLDOWN;
-  S.players.forEach(p => { p.hand = []; p.safe = false; give(p, 7); });
-  // Erste offene Karte ist immer eine Zahl
-  const i = S.deck.findIndex(c => c.c !== 'w' && !isNaN(c.v));
+  S.players.forEach(p => give(p, 7));
+  // Erste offene Karte ist immer eine Zahl (bei All Wild eine normale Wild-Karte)
+  const i = S.deck.findIndex(c => S.mode === 'wild' ? c.v === 'wild' : c.c !== 'w' && !isNaN(c.v));
   S.pile.push(...S.deck.splice(i, 1));
   S.color = S.pile[0].c;
   S.turn = Math.random() * S.players.length | 0;
   S.log = 'Neue Runde!';
+}
+// Flip: jede Karte zeigt ihre andere Seite, der Ablagestapel wird umgedreht
+function flipAll(p) {
+  const turnOver = card => { const {alt, id, ...face} = card; return {...alt, id, alt: face}; };
+  S.side ^= 1;
+  S.deck = S.deck.map(turnOver).reverse();
+  S.pile = S.pile.map(turnOver).reverse();
+  S.players.forEach(x => x.hand = x.hand.map(turnOver));
+  const top = S.pile.at(-1), colors = palette(S.mode, S.side);
+  const count = c => p.hand.filter(x => x.c === c).length;
+  S.color = top.c !== 'w' ? top.c : [...colors].sort((a, b) => count(b) - count(a))[0];
+}
+function swapHands(a, b) {
+  [a.hand, b.hand] = [b.hand, a.hand];
+  a.safe = b.safe = false;
+}
+
+function play(p, m) {
+  const k = p.hand.findIndex(c => c.id === m.card);
+  const card = p.hand[k];
+  if (!card || (S.drawn !== null && card.id !== S.drawn) || !canPlay(card, S, S.pile.at(-1))) return false;
+  if (needsColor(S.mode, card) && !palette(S.mode, S.side).includes(m.color)) return false;
+  const target = S.players.find(x => x.id === m.target && x !== p && !x.out);
+  if (needsTarget(S.mode, card) && p.hand.length > 1 && !target) return false;
+  p.hand.splice(k, 1); S.pile.push(card); S.drawn = null;
+  if (needsColor(S.mode, card)) S.color = m.color;
+  else if (card.c !== 'w') S.color = card.c;
+  S.log = p.name + ' legt eine Karte.';
+  S.lockUntil = Date.now() + COOLDOWN;
+  let steps = 1;
+  const punish = (n, text) => { const v = S.players[nextIndex()]; give(v, n); steps = 2; S.log = v.name + text; };
+
+  if (card.v === 'rev' || card.v === 'wr4') { S.dir *= -1; if (card.v === 'rev' && active().length === 2) steps = 2; }
+  if (card.v === 'skip') steps = 2;
+  if (card.v === 'skip2') steps = 3;
+  if (card.v === 'skipall') steps = 0;
+  if (stacks(S.mode, card)) {
+    S.stack += PEN[card.v]; S.stackMin = PEN[card.v];
+    S.log = p.name + ' legt +' + PEN[card.v] + '. Stapel: +' + S.stack;
+  } else if (card.v === 'd4') punish(4, ' muss 4 Karten ziehen.');
+  else if (card.v === 'd2') punish(2, ' muss 2 Karten ziehen.');
+  if (card.v === 'wd2') punish(2, ' muss 2 Karten ziehen.');
+  if (card.v === 'wcolor') {
+    const v = S.players[nextIndex()], before = v.hand.length;
+    drawUntil(v, c => c.c === S.color); steps = 2;
+    S.log = v.name + ' zieht ' + (v.hand.length - before) + ' Karten bis zur Farbe.';
+  }
+  if (card.v === 'discard') {
+    const gone = p.hand.filter(c => c.c === card.c);
+    p.hand = p.hand.filter(c => c.c !== card.c);
+    S.pile.unshift(...gone);
+    S.log = p.name + ' wirft ' + gone.length + ' weitere Karten ab.';
+  }
+  if (card.v === 'flip') { flipAll(p); S.log = p.name + ' dreht alles um!'; }
+
+  if (!p.hand.length) { finish(p); return true; }
+
+  if (card.v === 'td2') { give(target, 2); S.log = target.name + ' muss 2 Karten ziehen.'; }
+  if (card.v === 'swap' || (S.mode === 'mercy' && card.v === '7')) { swapHands(p, target); S.log = p.name + ' tauscht mit ' + target.name + '.'; }
+  if (S.mode === 'mercy' && card.v === '0') {
+    const list = active(), hands = list.map(x => x.hand), n = list.length;
+    list.forEach((x, i) => { x.hand = hands[(i - S.dir + n) % n]; x.safe = false; });
+    S.log = 'Alle geben ihre Karten weiter!';
+  }
+  S.turn = nextIndex(steps);
+  if (card.v === 'roulette') S.roulette = true;
+  return true;
+}
+
+// No Mercy: wer 25 Karten hat, scheidet aus
+function checkMercy() {
+  if (S.mode !== 'mercy' || S.winner) return;
+  for (const p of active()) {
+    if (p.hand.length < MERCY) continue;
+    p.out = true; S.deck.unshift(...p.hand); p.hand = [];
+    S.log = p.name + ' ist raus (25 Karten)!';
+    if (S.players[S.turn] === p) { S.drawn = null; S.stack = 0; S.roulette = false; S.turn = nextIndex(); }
+  }
+  if (active().length === 1) finish(active()[0]);
+}
+// Nur noch 1 Karte und nicht gerufen: 3 Sekunden Zeit, sonst 2 Strafkarten
+function checkLast() {
+  for (const p of S.players) {
+    if (S.winner || p.hand.length !== 1 || p.safe) { clearTimeout(p.timer); p.timer = null; continue; }
+    if (p.timer) continue;
+    p.timer = setTimeout(() => {
+      p.timer = null;
+      give(p, 2);
+      S.log = p.name + ' hat „Letzte Karte!“ vergessen: +2';
+      checkMercy(); broadcast();
+    }, CALL_MS);
+  }
 }
 
 function act(id, m) {
@@ -349,102 +505,113 @@ function act(id, m) {
     if (p.hand.length !== 1 || p.safe) return;
     p.safe = true; clearTimeout(p.timer); p.timer = null;
     S.log = p.name + ': „Letzte Karte!“';
-  } else if (m.type === 'skip') {
+    return broadcast();
+  }
+  if (m.type === 'skip') {
     if (id !== myId || S.players[S.turn].online) return;
-    S.drawn = null; S.turn = nextIndex();
-  } else {
-    if (i !== S.turn || Date.now() < S.lockUntil) return;
-    if (m.type === 'draw') {
-      if (S.drawn !== null) return;
-      S.lockUntil = Date.now() + COOLDOWN;
-      if (S.stack) {
-        give(p, S.stack);
-        S.log = p.name + ' zieht ' + S.stack + ' Strafkarten.';
-        S.stack = 0; S.turn = nextIndex();
-        return broadcast();
-      }
+    S.drawn = null; S.roulette = false; S.turn = nextIndex();
+    return broadcast();
+  }
+  if (i !== S.turn || Date.now() < S.lockUntil) return;
+  if (S.roulette) {
+    if (m.type !== 'roulette' || !palette(S.mode, S.side).includes(m.color)) return;
+    const before = p.hand.length;
+    S.color = m.color; drawUntil(p, c => c.c === m.color);
+    S.roulette = false; S.lockUntil = Date.now() + COOLDOWN;
+    S.log = p.name + ' zieht ' + (p.hand.length - before) + ' Karten beim Farbroulette.';
+    S.turn = nextIndex();
+  } else if (m.type === 'draw') {
+    if (S.drawn !== null) return;
+    S.lockUntil = Date.now() + COOLDOWN;
+    if (S.stack) {
+      give(p, S.stack);
+      S.log = p.name + ' zieht ' + S.stack + ' Strafkarten.';
+      S.stack = 0; S.turn = nextIndex();
+    } else if (S.mode === 'mercy') {
+      const card = drawUntil(p, c => canPlay(c, S, S.pile.at(-1)));
+      S.log = p.name + ' zieht, bis eine Karte passt.';
+      if (card) S.drawn = card.id;
+    } else {
       const [card] = give(p, 1);
       S.log = p.name + ' zieht eine Karte.';
-      if (card && canPlay(card, S.color, S.pile.at(-1))) S.drawn = card.id;
+      if (card && canPlay(card, S, S.pile.at(-1))) S.drawn = card.id;
       else S.turn = nextIndex();
-    } else if (m.type === 'pass') {
-      if (S.drawn === null) return;
-      S.drawn = null; S.turn = nextIndex();
-    } else if (m.type === 'play') {
-      const k = p.hand.findIndex(c => c.id === m.card);
-      const card = p.hand[k];
-      if (!card || (S.drawn !== null && card.id !== S.drawn) || !canPlay(card, S.color, S.pile.at(-1), S.stack)) return;
-      if (card.c === 'w' && !Object.hasOwn(COLORS, m.color)) return;
-      p.hand.splice(k, 1); S.pile.push(card); S.drawn = null;
-      S.color = card.c === 'w' ? m.color : card.c;
-      S.log = p.name + ' legt eine Karte.';
-      S.lockUntil = Date.now() + COOLDOWN;
-      let steps = 1;
-      if (card.v === 'rev') { S.dir *= -1; if (S.players.length === 2) steps = 2; }
-      if (card.v === 'skip') steps = 2;
-      if (card.v === 'd2') { S.stack += 2; S.log = p.name + ' legt +2. Stapel: +' + S.stack; }
-      if (card.v === 'd4') {
-        const victim = S.players[nextIndex()];
-        give(victim, 4); steps = 2;
-        S.log = victim.name + ' muss 4 Karten ziehen.';
-      }
-      if (!p.hand.length) { S.wins[p.id] = (S.wins[p.id] || 0) + 1; S.winner = p.name; stopTimers(); }
-      else S.turn = nextIndex(steps);
-      // Nur noch 1 Karte und nicht gerufen: 3 Sekunden Zeit, sonst 2 Strafkarten
-      if (p.hand.length === 1 && !p.safe) p.timer = setTimeout(() => {
-        p.timer = null;
-        give(p, 2);
-        S.log = p.name + ' hat „Letzte Karte!“ vergessen: +2';
-        broadcast();
-      }, CALL_MS);
-    } else return;
-  }
-  broadcast();
+    }
+  } else if (m.type === 'pass') {
+    if (S.drawn === null || S.mode === 'mercy') return;
+    S.drawn = null; S.turn = nextIndex();
+  } else if (m.type !== 'play' || !play(p, m)) return;
+  checkMercy(); checkLast(); broadcast();
 }
 
 function kick(id) {
-  if (!isHost || id === myId || !S.players.some(p => p.id === id)) return;
+  if (!isHost || id === myId || ![...S.players, ...S.queue].some(p => p.id === id)) return;
   const c = conns[id];
   banned.add(id);
   if (c?.open) { c.send({type: 'reject', why: 'Du wurdest vom Host entfernt.'}); setTimeout(() => c.close(), 500); }
   removePlayer(id, ' wurde entfernt.');
 }
 function removePlayer(id, text) {
+  delete conns[id];
+  const waiting = S.queue.find(p => p.id === id);
+  if (waiting) { S.queue = S.queue.filter(p => p !== waiting); return broadcast(); }
   const k = S.players.findIndex(p => p.id === id);
   if (k < 0) return;
   const p = S.players[k];
   clearTimeout(p.timer);
-  delete conns[id];
-  S.deck.unshift(...p.hand);
   const wasTurn = k === S.turn;
   S.players.splice(k, 1);
-  if (S.started) {
-    const n = S.players.length;
-    if (k < S.turn) S.turn--;
-    else if (wasTurn) { S.turn = S.dir === 1 ? k % n : (k - 1 + n) % n; S.drawn = null; S.stack = 0; }
-    if (n < 2) { stopTimers(); S.started = false; S.winner = null; }
-  }
   S.log = p.name + text;
+  if (S.started) {
+    S.deck.unshift(...p.hand);
+    const n = S.players.length;
+    if (n < 2) {
+      stopTimers(); S.started = false; S.winner = null;
+      S.players.push(...S.queue); S.queue = [];
+    } else {
+      if (k < S.turn) S.turn--;
+      else if (wasTurn) {
+        S.turn = S.dir === 1 ? k % n : (k - 1 + n) % n;
+        if (S.players[S.turn].out) S.turn = nextIndex();
+        S.drawn = null; S.stack = 0; S.roulette = false;
+      }
+      if (!S.winner && active().length === 1) finish(active()[0]);
+    }
+  }
   broadcast();
 }
 
+const names = x => ({id: x.id, name: x.name, wins: S.wins[x.id] || 0});
 function viewFor(p) {
   return {
-    type: 'state', max: S.max, started: S.started, color: S.color, top: S.pile.at(-1) || null,
+    type: 'state', mode: S.mode, max: S.max, started: S.started, side: S.side, color: S.color, top: S.pile.at(-1) || null,
     turn: S.turn, dir: S.dir, winner: S.winner, log: S.log,
-    players: S.players.map(x => ({id: x.id, name: x.name, n: x.hand.length, wins: S.wins[x.id] || 0, online: x.online})),
+    players: S.players.map(x => ({...names(x), n: x.hand.length, online: x.online, out: x.out,
+      // Bei Flip sieht man von den anderen die Rückseite der Karten
+      faces: S.mode === 'flip' && x !== p ? x.hand.map(c => ({c: c.alt.c, v: c.alt.v})) : null})),
+    queue: S.queue.map(names),
     hand: p.hand, drawn: S.players[S.turn] === p ? S.drawn : null,
-    safe: p.safe, mustCall: !!p.timer, stack: S.stack,
+    safe: p.safe, mustCall: !!p.timer, stack: S.stack, stackMin: S.stackMin,
+    roulette: S.roulette && S.players[S.turn] === p,
     cool: Math.max(0, S.lockUntil - Date.now())
   };
 }
+// Nachzügler sehen die Warteliste, bis die nächste Runde beginnt
+const waitView = () => ({type: 'state', mode: S.mode, max: S.max, started: false, waiting: true,
+  players: [...S.players, ...S.queue].map(names), queue: [], log: ''});
 function broadcast() {
   watchTurn();
   for (const p of S.players) {
     if (p.id === myId) { view = viewFor(p); render(); }
     else if (conns[p.id]?.open) conns[p.id].send(viewFor(p));
   }
+  for (const p of S.queue) if (conns[p.id]?.open) conns[p.id].send(waitView());
 }
+
+for (const [key, m] of Object.entries(MODES)) $('mode').add(new Option(m.name, key));
+try { $('mode').value = MODES[localStorage.getItem('lk-mode')] ? localStorage.getItem('lk-mode') : 'classic'; } catch {}
+const showModeInfo = () => $('modeInfo').textContent = MODES[$('mode').value].info;
+$('mode').onchange = showModeInfo; showModeInfo();
 
 // ---------- Mitspieler ----------
 $('joinBtn').onclick = () => {
@@ -483,6 +650,7 @@ function el(tag, cls, text) {
 }
 function paint(e, card) {
   e.textContent = LABEL[card.v] || card.v;
+  e.classList.toggle('long', e.textContent.length > 2);
   e.title = (COLORS[card.c] || 'Farbwahl') + ' ' + e.textContent;
 }
 
@@ -551,7 +719,10 @@ function animateChange(old, v, handBefore) {
         $('top').animate([{transform: 'scale(1.25)'}, {transform: 'scale(1)'}], 200);
       });
     }
-    const text = {skip: '⊘ Aussetzen!', rev: '⇄ Richtungswechsel!', d2: '+' + v.stack + '!', d4: '+4!'}[v.top.v];
+    const pen = v.stack ? '+' + v.stack + '!' : LABEL[v.top.v] + '!';
+    const text = old.side !== v.side ? '🔄 FLIP!' : {skip: '⊘ Aussetzen!', skip2: '⊘⊘ Zwei setzen aus!', skipall: '⊘ Alle setzen aus!', rev: '⇄ Richtungswechsel!',
+      d1: pen, d2: pen, d4: pen, d5: pen, wr4: pen, w6: pen, w10: pen, wd2: '+2!', wcolor: '🎨 Ziehen bis zur Farbe!', discard: '🗑 Alles weg!',
+      roulette: '🎰 Farbroulette!', td2: '🎯 +2!', swap: '🤝 Tausch!'}[v.top.v];
     if (text) banner(text);
   }
   v.players.forEach((p, i) => {
@@ -561,16 +732,17 @@ function animateChange(old, v, handBefore) {
   cards.filter(c => !handBefore.has(+c.dataset.id)).forEach((c, i) =>
     c.animate([{opacity: 0, transform: 'translateY(-25px) scale(.6)'}, {opacity: 1, transform: 'none'}],
       {duration: 300, delay: (played ? 800 : 350) + i * 140, fill: 'backwards'}));
+  if (v.log !== old.log && v.log.includes('ist raus')) banner('💀 ' + v.log);
   if (v.winner && !old.winner) { banner('🏆 ' + v.winner); confetti(); }
   if (v.log !== old.log && v.log.includes('Letzte Karte!')) banner(v.log.includes('vergessen') ? 'Vergessen! +2' : 'Letzte Karte!');
   if (v.mustCall && !old.mustCall) banner('Schnell rufen!');
   const wasMine = old.players[old.turn]?.id === myId;
-  if (!v.winner && !wasMine && v.players[v.turn]?.id === myId && !['skip','rev','d2','d4'].includes(played && v.top.v)) banner('Du bist dran!');
+  if (!v.winner && !wasMine && v.players[v.turn]?.id === myId && !(played && isNaN(v.top.v))) banner('Du bist dran!');
 }
 
 // Verdeckte Karten eines Mitspielers, wie in der Hand gehalten.
 // Der Kasten wächst mit: erst breiter, dann kommt eine weitere Reihe dazu.
-function cardFan(count, ringWidth) {
+function cardFan(count, ringWidth, faces) {
   const wide = ringWidth > 520, many = crowded(view.players.length, ringWidth);
   const few = view.players.length === 2; // nur dann ist oben viel Platz
   const w = many ? (wide ? 20 : 15) : wide ? 30 : 22;
@@ -581,7 +753,8 @@ function cardFan(count, ringWidth) {
   for (let done = 0; done < count; done += perRow) {
     const row = el('div', 'fanrow'), n = Math.min(perRow, count - done);
     for (let i = 0; i < n; i++) {
-      const c = el('div', 'mini'), mid = i - (n - 1) / 2;
+      const face = faces?.[done + i], c = el('div', 'mini' + (face ? ' face ' + face.c : '')), mid = i - (n - 1) / 2;
+      if (face) c.textContent = LABEL[face.v] || face.v;
       c.style.width = w + 'px';
       c.style.height = Math.round(w * 1.45) + 'px';
       if (i) c.style.marginLeft = step - w + 'px';
@@ -690,7 +863,7 @@ function render() {
   const handBefore = new Map([...$('hand').children].map(c => [+c.dataset.id, box(c)]));
   $('start').hidden = true;
   renderScore(v.players);
-  const others = v.players.filter(p => p.id !== myId);
+  const others = [...v.players, ...v.queue].filter(p => p.id !== myId);
   $('manage').hidden = !isHost || !others.length;
   $('kickList').replaceChildren(...others.map(p => {
     const row = el('div', 'kickrow'), b = el('button', '', 'Kicken');
@@ -702,11 +875,12 @@ function render() {
   $('game').hidden = !v.started;
   if (!v.started) {
     $('code').textContent = roomCode;
+    $('modeName').textContent = 'Modus: ' + MODES[v.mode].name;
     $('count').textContent = 'Spieler: ' + v.players.length + ' / ' + v.max;
     $('list').replaceChildren(...v.players.map(p => el('div', 'p', p.name)));
     $('go').hidden = !isHost;
     $('go').disabled = v.players.length < 2;
-    $('wait').textContent = isHost ? 'Lass diesen Tab offen, du bist der Host.' : 'Warte, bis der Host startet …';
+    $('wait').textContent = v.waiting ? '⏳ Die Runde läuft gerade. Du bist bei der nächsten dabei!' : isHost ? 'Lass diesen Tab offen, du bist der Host.' : 'Warte, bis der Host startet …';
     return;
   }
   const cur = v.players[v.turn];
@@ -716,9 +890,9 @@ function render() {
   $('players').replaceChildren(...v.players.map((p, i) => {
     const d = el('div', 'p' + (i === v.turn ? ' turn' : ''));
     d.append(el('div', '', p.id === myId ? 'Du' : p.name));
-    if (p.id !== myId) d.append(cardFan(p.n, $('ring').clientWidth));
+    if (p.id !== myId) d.append(cardFan(p.n, $('ring').clientWidth, p.faces));
     d.append(
-      el('small', '', p.online ? p.n + (p.n === 1 ? ' Karte' : ' Karten') : 'offline'));
+      el('small', '', p.out ? '💀 raus' : p.online ? p.n + (p.n === 1 ? ' Karte' : ' Karten') : 'offline'));
     const a = Math.PI / 2 + 2 * Math.PI * ((i - me + n) % n) / n;
     d.dataset.x = 50 + 39 * Math.cos(a);
     d.dataset.y = 50 + 42 * Math.sin(a);
@@ -730,47 +904,65 @@ function render() {
   $('info').textContent = v.log;
   $('top').className = 'card ' + v.top.c;
   $('ring').dataset.c = v.color;
-  $('colorName').textContent = 'Farbe: ' + COLORS[v.color];
+  $('colorName').textContent = v.mode === 'wild' ? 'All Wild' : 'Farbe: ' + COLORS[v.color];
   paint($('top'), v.top);
   $('turnText').textContent = v.winner ? '🏆 ' + v.winner + ' hat gewonnen!'
     : (mine ? '👉 Du bist dran!' : cur.name + ' ist dran');
   $('turnText').classList.toggle('mine', mine);
+  const outMe = v.players[me]?.out;
+  if (outMe && !v.winner) $('turnText').textContent = '💀 Du bist raus. ' + cur.name + ' ist dran';
+  if (mine && v.roulette) $('turnText').textContent = '🎰 Farbroulette: tippe auf den Stapel';
   $('draw').disabled = !mine || v.drawn !== null;
-  $('draw').textContent = v.stack ? '+' + v.stack + ' ZIEHEN' : 'ZIEHEN';
+  $('draw').textContent = mine && v.roulette ? 'ROULETTE' : v.stack ? '+' + v.stack + ' ZIEHEN' : 'ZIEHEN';
   if (v !== old) {
     // Kurze Pause nach jedem Zug
     clearTimeout(coolTimer);
     $('game').classList.toggle('cool', v.cool > 0);
     coolTimer = setTimeout(() => $('game').classList.remove('cool'), v.cool);
   }
-  $('pass').hidden = !(mine && v.drawn !== null);
+  $('pass').hidden = !(mine && v.drawn !== null) || v.mode === 'mercy';
   $('call').disabled = !!v.winner || v.safe || v.hand.length !== 1;
   $('call').classList.toggle('urgent', v.mustCall);
   $('skip').hidden = !(isHost && !v.winner && !cur.online);
   $('again').hidden = !(isHost && v.winner);
   $('home').hidden = !v.winner;
-  const order = 'rygbw';
+  const order = 'rygbPTOVw';
   $('hand').replaceChildren(...[...v.hand]
     .sort((a, b) => order.indexOf(a.c) - order.indexOf(b.c) || a.v.localeCompare(b.v))
     .map(card => {
       const b = el('button', 'card ' + card.c);
       paint(b, card);
       b.dataset.id = card.id;
-      b.disabled = !mine || !canPlay(card, v.color, v.top, v.stack) || (v.drawn !== null && card.id !== v.drawn);
-      b.onclick = () => card.c === 'w' ? pickColor(card.id) : send({type: 'play', card: card.id});
+      b.disabled = !mine || v.roulette || !canPlay(card, v, v.top) || (v.drawn !== null && card.id !== v.drawn);
+      b.onclick = () => playCard(card);
       return b;
     }));
   animateChange(old, v, handBefore);
 }
 
-function pickColor(id) {
-  $('pick').onclick = e => {
-    const color = e.target.dataset.c; if (!color) return;
-    $('pick').close(); send({type: 'play', card: id, color});
-  };
+// Fragt bei Bedarf nach Farbe oder Mitspieler, dann wird die Karte gelegt
+function choose(title, buttons) {
+  $('pickTitle').textContent = title;
+  $('pickList').replaceChildren(...buttons);
   $('pick').showModal();
 }
-$('draw').onclick = () => send({type: 'draw'});
+function option(cls, text, done) {
+  const b = el('button', cls, text);
+  b.onclick = () => { $('pick').close(); done(); };
+  return b;
+}
+const chooseColor = done => choose('Welche Farbe?', palette(view.mode, view.side).map(c => option('card swatch ' + c, COLORS[c], () => done(c))));
+function playCard(card) {
+  const msg = {type: 'play', card: card.id};
+  if (needsColor(view.mode, card)) return chooseColor(color => send({...msg, color}));
+  if (needsTarget(view.mode, card) && view.hand.length > 1) {
+    return choose(card.v === 'td2' ? 'Wer soll 2 ziehen?' : 'Mit wem tauschen?',
+      view.players.filter(p => p.id !== myId && !p.out).map(p => option('', p.name + ' (' + p.n + ')', () => send({...msg, target: p.id}))));
+  }
+  send(msg);
+}
+$('pickCancel').onclick = () => $('pick').close();
+$('draw').onclick = () => view.roulette ? chooseColor(color => send({type: 'roulette', color})) : send({type: 'draw'});
 $('home').onclick = () => {
   if (isHost && Object.keys(conns).length && !confirm('Der Raum wird für alle geschlossen. Zurück zum Hauptmenü?')) return;
   quitting = true; goodbye(true);
