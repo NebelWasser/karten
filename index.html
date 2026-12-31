@@ -105,6 +105,34 @@ select{padding:8px 14px;border-radius:8px;border:0;font-size:17px;font-family:in
 .card.long{font-size:19px!important}
 .hint{font-size:13px;opacity:.75;margin:-6px 0 12px}
 .swatch{font-size:14px}
+#pirate{width:max-content;max-width:100%;margin:0 auto;padding:3px 12px;border-radius:14px;background:#000a;font-size:13px;font-weight:700}
+#pirate.golden{background:linear-gradient(90deg,#b8860b,#ffd700,#b8860b);color:#1a1200;animation:pulse 1s infinite}
+.scene{position:fixed;inset:0;z-index:50;background:#070b16ee;display:flex;align-items:center;justify-content:center;overflow:hidden;animation:fadeIn .4s}
+.scene .rays{position:absolute;width:220vmax;height:220vmax;left:calc(50% - 110vmax);top:calc(50% - 110vmax);background:repeating-conic-gradient(#ffcf3330 0 8deg,transparent 0 20deg);border-radius:50%;opacity:0;transition:opacity 1s;animation:spin 14s linear infinite;-webkit-mask:radial-gradient(#000,transparent 60%);mask:radial-gradient(#000,transparent 60%)}
+.scene .stage{position:relative;width:min(70vw,260px);margin-bottom:60px;animation:drop .5s cubic-bezier(.3,1.6,.6,1)}
+.scene .chest{display:block;width:100%;overflow:visible;position:relative;animation:shake .5s .4s 2,shake .25s 1.4s 4,shake .1s 2.4s 8,glow2 3.2s ease-in forwards}
+.scene .lid,.scene .lock{transform-origin:100px 40px;transition:transform .35s cubic-bezier(.3,1.8,.5,1),opacity .3s}
+.scene .coin{position:absolute;width:56%;left:22%;top:10%;opacity:0}
+.scene .found{position:absolute;bottom:14%;left:0;right:0;text-align:center;opacity:0;padding:0 12px}
+.scene .found b{display:block;font-size:min(11vw,58px);font-weight:900;color:#ffcf33;text-shadow:0 4px 0 #8a5200,0 0 30px #ffb300}
+.scene .found span{display:block;font-size:22px;font-weight:800;margin:10px 0}
+.scene .found small{opacity:.6}
+.scene.open::before{content:'';position:absolute;inset:0;background:#fff8d6;z-index:2;animation:flash .7s forwards;pointer-events:none}
+.scene.open .rays{opacity:1}
+.scene.open .lid{transform:translateY(-70px) rotate(-22deg)}
+.scene.open .lock{opacity:0}
+.scene.open .coin{animation:rise .9s .1s cubic-bezier(.2,1.5,.4,1) forwards,coinSpin 2s 1s linear infinite;z-index:1;filter:drop-shadow(0 0 22px #ffcf33)}
+.scene.open .found{animation:slam .5s .5s cubic-bezier(.3,1.7,.5,1) forwards}
+.loot{position:absolute;left:calc(50% - 9px);top:calc(50% - 9px);width:18px;height:18px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff3b0,#ffcf33 55%,#a86b00);pointer-events:none}
+@keyframes fadeIn{from{opacity:0}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes drop{from{transform:translateY(-70vh)}}
+@keyframes shake{25%{transform:translateX(-9px) rotate(-5deg)}75%{transform:translateX(9px) rotate(5deg)}}
+@keyframes glow2{from{filter:drop-shadow(0 0 0 #ffcf33)}to{filter:drop-shadow(0 0 45px #ffcf33) brightness(1.4)}}
+@keyframes flash{from{opacity:1}to{opacity:0}}
+@keyframes rise{to{opacity:1;transform:translateY(-105%) scale(1.15)}}
+@keyframes coinSpin{from{opacity:1;transform:translateY(-105%) scale(1.15) rotateY(0)}to{opacity:1;transform:translateY(-105%) scale(1.15) rotateY(360deg)}}
+@keyframes slam{from{opacity:0;transform:scale(3)}to{opacity:1;transform:scale(1)}}
 </style>
 </head>
 <body>
@@ -117,6 +145,7 @@ select{padding:8px 14px;border-radius:8px;border:0;font-size:17px;font-family:in
     <select id="mode"></select>
   </label>
   <p class="hint" id="modeInfo"></p>
+  <p class="hint"><button id="demo">▶ Token-Animation ansehen</button></p>
   <label class="maxrow">Maximale Spieler
     <select id="max"></select>
   </label>
@@ -139,6 +168,7 @@ select{padding:8px 14px;border-radius:8px;border:0;font-size:17px;font-family:in
 
 <section id="game" hidden>
   <p class="msg" id="info"></p>
+  <div id="pirate" hidden></div>
   <div id="ring">
     <svg id="arrows" aria-hidden="true"></svg>
     <div id="players"></div>
@@ -309,11 +339,15 @@ const MODES = {
   classic: {name: 'Klassisch', info: 'Wie bisher, +2 kann man stapeln.'},
   mercy: {name: 'No Mercy', info: '+4, +6, +10 stapeln, 7 tauscht Hände, 0 gibt Hände weiter, ab 25 Karten raus.'},
   flip: {name: 'Flip', info: 'Doppelseitige Karten: Mit der Flip-Karte wechselt alles auf die dunkle Seite.'},
-  wild: {name: 'All Wild', info: 'Jede Karte passt immer. Nur die Aktionen zählen.'}
+  wild: {name: 'All Wild', info: 'Jede Karte passt immer. Nur die Aktionen zählen.'},
+  pirate: {name: '🏴‍☠️ Pirate Token', info: 'Klassisch, aber beim Ziehen kann der Pirate Token droppen (1:137.500): sofort gewonnen. Jede 10. Runde ×100.'}
 };
 // Strafkarten je Kartentyp
+// Pirate Token: Chance pro gezogener Karte, jede 10. Runde verhundertfacht
+const PIRATE_ODDS = 137500, BOOST_EVERY = 10, BOOST = 100;
+const pirateOdds = round => round % BOOST_EVERY === 0 ? PIRATE_ODDS / BOOST : PIRATE_ODDS;
 const PEN = {d1: 1, d2: 2, d4: 4, d5: 5, wr4: 4, w6: 6, w10: 10};
-const stacks = (mode, card) => mode === 'mercy' ? card.v in PEN : mode === 'classic' ? card.v === 'd2'
+const stacks = (mode, card) => mode === 'mercy' ? card.v in PEN : mode === 'classic' || mode === 'pirate' ? card.v === 'd2'
   : mode === 'flip' && (card.v === 'd1' || card.v === 'd5');
 // Liegt eine Strafe an, darf man nur kontern (Farbe egal)
 function canPlay(card, g, top) {
@@ -361,6 +395,7 @@ function give(p, n) {
     if (!S.deck.length) S.deck = shuffle(S.pile.splice(0, S.pile.length - 1));
     if (!S.deck.length) break;
     got.push(S.deck.pop());
+    if (S.mode === 'pirate' && !S.dealing && !S.jackpot && Math.random() * pirateOdds(S.round) < 1) S.jackpot = p.id;
   }
   p.hand.push(...got);
   if (got.length) p.safe = false;
@@ -394,7 +429,10 @@ function startRound() {
   if (S.players.length < 2) { S.started = false; return; }
   S.side = 0; S.deck = newDeck(); S.pile = []; S.dir = 1; S.drawn = null; S.stack = 0; S.roulette = false; S.winner = null; S.started = true;
   S.lockUntil = Date.now() + COOLDOWN;
+  S.round = (S.round || 0) + 1; S.jackpot = null;
+  S.dealing = true; // beim Austeilen droppt nichts
   S.players.forEach(p => give(p, 7));
+  S.dealing = false;
   // Erste offene Karte ist immer eine Zahl (bei All Wild eine normale Wild-Karte)
   const i = S.deck.findIndex(c => S.mode === 'wild' ? c.v === 'wild' : c.c !== 'w' && !isNaN(c.v));
   S.pile.push(...S.deck.splice(i, 1));
@@ -470,6 +508,13 @@ function play(p, m) {
   return true;
 }
 
+// Pirate Token gezogen: sofort gewonnen
+function checkPirate() {
+  const p = S.players.find(x => x.id === S.jackpot);
+  if (!p || S.winner) return;
+  finish(p);
+  S.log = p.name + ' hat den Pirate Token gezogen!';
+}
 // No Mercy: wer 25 Karten hat, scheidet aus
 function checkMercy() {
   if (S.mode !== 'mercy' || S.winner) return;
@@ -490,7 +535,7 @@ function checkLast() {
       p.timer = null;
       give(p, 2);
       S.log = p.name + ' hat „Letzte Karte!“ vergessen: +2';
-      checkMercy(); broadcast();
+      checkPirate(); checkMercy(); broadcast();
     }, CALL_MS);
   }
 }
@@ -541,7 +586,7 @@ function act(id, m) {
     if (S.drawn === null || S.mode === 'mercy') return;
     S.drawn = null; S.turn = nextIndex();
   } else if (m.type !== 'play' || !play(p, m)) return;
-  checkMercy(); checkLast(); broadcast();
+  checkPirate(); checkMercy(); checkLast(); broadcast();
 }
 
 function kick(id) {
@@ -586,6 +631,7 @@ function viewFor(p) {
   return {
     type: 'state', mode: S.mode, max: S.max, started: S.started, side: S.side, color: S.color, top: S.pile.at(-1) || null,
     turn: S.turn, dir: S.dir, winner: S.winner, log: S.log,
+    round: S.round, jackpot: !!(S.winner && S.jackpot),
     players: S.players.map(x => ({...names(x), n: x.hand.length, online: x.online, out: x.out,
       // Bei Flip sieht man von den anderen die Rückseite der Karten
       faces: S.mode === 'flip' && x !== p ? x.hand.map(c => ({c: c.alt.c, v: c.alt.v})) : null})),
@@ -610,7 +656,11 @@ function broadcast() {
 
 for (const [key, m] of Object.entries(MODES)) $('mode').add(new Option(m.name, key));
 try { $('mode').value = MODES[localStorage.getItem('lk-mode')] ? localStorage.getItem('lk-mode') : 'classic'; } catch {}
-const showModeInfo = () => $('modeInfo').textContent = MODES[$('mode').value].info;
+const showModeInfo = () => {
+  $('modeInfo').textContent = MODES[$('mode').value].info;
+  $('demo').hidden = $('mode').value !== 'pirate';
+};
+$('demo').onclick = () => jackpot($('name').value.trim() || 'Du');
 $('mode').onchange = showModeInfo; showModeInfo();
 
 // ---------- Mitspieler ----------
@@ -694,12 +744,80 @@ function confetti() {
       {duration: 1800 + Math.random() * 1500, delay: Math.random() * 600, fill: 'both'}).onfinish = () => c.remove();
   }
 }
+// ---------- Piraten-Token: eigene Truhen-Szene ----------
+let audio;
+addEventListener('pointerdown', () => {
+  try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
+});
+function tone(freq, start, length, type = 'triangle', volume = .18, endFreq = freq) {
+  if (!audio) return;
+  const t = audio.currentTime + start, osc = audio.createOscillator(), gain = audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t); osc.frequency.exponentialRampToValueAtTime(endFreq, t + length);
+  gain.gain.setValueAtTime(.001, t); gain.gain.exponentialRampToValueAtTime(volume, t + .03);
+  gain.gain.exponentialRampToValueAtTime(.001, t + length);
+  osc.connect(gain).connect(audio.destination);
+  osc.start(t); osc.stop(t + length + .05);
+}
+function tokenSound() {
+  tone(45, 0, 3.2, 'sawtooth', .12, 220);                                        // Grollen
+  for (let i = 0, t = 0; i < 18; i++, t += .28 - i * .012) tone(120, t, .09, 'square', .1, 60); // Klopfen
+  tone(90, 3.2, .9, 'sawtooth', .35, 30);                                        // Knall
+  [523, 659, 784, 1047].forEach((f, i) => tone(f, 3.35 + i * .13, i === 3 ? 1.4 : .25));
+  for (let i = 0; i < 14; i++) tone(1500 + Math.random() * 1500, 3.8 + i * .09, .12, 'sine', .06);
+}
+function jackpot(name) {
+  document.querySelector('.scene')?.remove();
+  const scene = el('div', 'scene');
+  scene.innerHTML = `<div class="rays"></div>
+    <div class="stage">
+      <svg class="coin" viewBox="0 0 100 100" aria-hidden="true">
+        <circle cx="50" cy="50" r="47" fill="#ffcf33" stroke="#a86b00" stroke-width="5"/>
+        <circle cx="50" cy="50" r="37" fill="none" stroke="#fff3b0" stroke-width="3" stroke-dasharray="4 6"/>
+        <path d="M28 66 72 82M72 66 28 82" stroke="#5a3500" stroke-width="7" stroke-linecap="round"/>
+        <path d="M30 44a20 19 0 1 1 40 0q0 9-8 13v8H38v-8q-8-4-8-13z" fill="#5a3500"/>
+        <circle cx="42" cy="45" r="5.5" fill="#ffcf33"/><circle cx="58" cy="45" r="5.5" fill="#ffcf33"/>
+      </svg>
+      <svg class="chest" viewBox="0 0 200 160" aria-hidden="true">
+        <rect x="20" y="72" width="160" height="80" rx="8" fill="#7a3f17" stroke="#3b1c05" stroke-width="5"/>
+        <path d="M20 100h160M20 126h160" stroke="#5a2c0c" stroke-width="3"/>
+        <rect x="42" y="72" width="14" height="80" fill="#e7a91d"/><rect x="144" y="72" width="14" height="80" fill="#e7a91d"/>
+        <g class="lid">
+          <path d="M20 74V52q0-34 40-34h80q40 0 40 34v22z" fill="#94501f" stroke="#3b1c05" stroke-width="5"/>
+          <path d="M42 74V24h14v50zM144 74V24h14v50z" fill="#e7a91d"/>
+        </g>
+        <rect class="lock" x="86" y="62" width="28" height="32" rx="5" fill="#ffcf33" stroke="#3b1c05" stroke-width="4"/>
+      </svg>
+    </div>
+    <div class="found"><b>PIRATE TOKEN!</b><span></span><small>Tippen zum Schließen</small></div>`;
+  scene.querySelector('.found span').textContent = name + ' gewinnt sofort 🏴‍☠️';
+  document.body.append(scene);
+  tokenSound();
+  const open = () => {
+    if (!scene.isConnected) return;
+    scene.classList.add('open');
+    for (let i = 0; i < 70; i++) {
+      const c = el('div', 'loot'), angle = Math.random() * Math.PI * 2, far = 120 + Math.random() * 380;
+      scene.append(c);
+      c.animate([
+        {transform: 'translate(0,0) scale(.3) rotateY(0)', opacity: 1},
+        {transform: `translate(${Math.cos(angle) * far}px,${Math.sin(angle) * far - 80}px) scale(1) rotateY(720deg)`, opacity: 1, offset: .6},
+        {transform: `translate(${Math.cos(angle) * far * 1.1}px,${Math.sin(angle) * far + 250}px) scale(1) rotateY(1200deg)`, opacity: 0}
+      ], {duration: 1600 + Math.random() * 1200, delay: Math.random() * 500, easing: 'ease-out', fill: 'both'});
+    }
+  };
+  setTimeout(open, 3200);
+  scene.onclick = () => { if (scene.classList.contains('open')) scene.remove(); };
+  setTimeout(() => scene.remove(), 11000);
+}
+
 function animateChange(old, v, handBefore) {
   if (calm.matches || !v.started) return;
   const seat = i => v.players[i].id === myId ? box($('hand')) : box($('players').children[i]);
   const newRound = !old || !old.started || (old.winner && !v.winner);
   const cards = [...$('hand').children];
   if (newRound) {
+    if (v.mode === 'pirate' && v.round % BOOST_EVERY === 0) banner('🏴‍☠️ Goldene Runde ×' + BOOST + '!');
     v.players.forEach((p, i) => [0, 1, 2].forEach(k => fly(null, box($('draw')), seat(i), (k * v.players.length + i) * 60)));
     cards.forEach((c, i) => c.animate([{opacity: 0, transform: 'translateY(30px)'}, {opacity: 1, transform: 'none'}], {duration: 300, delay: 300 + i * 90, fill: 'backwards'}));
     return;
@@ -733,7 +851,8 @@ function animateChange(old, v, handBefore) {
     c.animate([{opacity: 0, transform: 'translateY(-25px) scale(.6)'}, {opacity: 1, transform: 'none'}],
       {duration: 300, delay: (played ? 800 : 350) + i * 140, fill: 'backwards'}));
   if (v.log !== old.log && v.log.includes('ist raus')) banner('💀 ' + v.log);
-  if (v.winner && !old.winner) { banner('🏆 ' + v.winner); confetti(); }
+  if (v.jackpot && !old.jackpot) jackpot(v.winner);
+  else if (v.winner && !old.winner) { banner('🏆 ' + v.winner); confetti(); }
   if (v.log !== old.log && v.log.includes('Letzte Karte!')) banner(v.log.includes('vergessen') ? 'Vergessen! +2' : 'Letzte Karte!');
   if (v.mustCall && !old.mustCall) banner('Schnell rufen!');
   const wasMine = old.players[old.turn]?.id === myId;
@@ -902,6 +1021,10 @@ function render() {
   }));
   layoutSeats();
   $('info').textContent = v.log;
+  const golden = v.round % BOOST_EVERY === 0;
+  $('pirate').hidden = v.mode !== 'pirate';
+  $('pirate').classList.toggle('golden', golden);
+  $('pirate').textContent = '🏴‍☠️ Runde ' + v.round + (golden ? ' · ×' + BOOST + '!' : '') + ' · 1:' + pirateOdds(v.round).toLocaleString('de-DE');
   $('top').className = 'card ' + v.top.c;
   $('ring').dataset.c = v.color;
   $('colorName').textContent = v.mode === 'wild' ? 'All Wild' : 'Farbe: ' + COLORS[v.color];
